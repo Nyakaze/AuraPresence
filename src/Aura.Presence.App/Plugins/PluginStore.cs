@@ -28,6 +28,8 @@ public sealed record PluginManifest
 
     public IReadOnlyList<string> Processes { get; init; } = [];
 
+    public bool StepAside { get; init; }
+
     public bool NeedsBrowserExtension => Requires.Contains(BrowserBridge.RequirementName, StringComparer.OrdinalIgnoreCase);
 
     public bool ShowsActivity { get; init; } = true;

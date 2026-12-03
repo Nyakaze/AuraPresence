@@ -828,7 +828,7 @@ public sealed class PluginPage : Observable
     }
 
     private static List<PluginSetting> Visible(LoadedPlugin loaded) =>
-        [.. loaded.Plugin.Settings.Where(setting => setting.ShowWhen?.Invoke(loaded.Context.Settings) ?? true)];
+        [.. loaded.Settings.Where(setting => setting.ShowWhen?.Invoke(loaded.Context.Settings) ?? true)];
 
     private static string Signature(List<PluginSetting> settings) =>
         string.Join('\n', settings.Select(setting => $"{setting.Key}\t{setting.Label}\t{setting.Help}\t{setting.Card}"));

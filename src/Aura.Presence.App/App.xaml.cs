@@ -288,6 +288,7 @@ public partial class App : Application
             QueueRefresh();
         };
         Host.Changed += QueueRefresh;
+        Host.Changed += UpdateSteppingAside;
         BrowserBridge.Shared.Changed += QueueRefresh;
 
         _ = StartPluginsAsync();
@@ -339,10 +340,17 @@ public partial class App : Application
 
         Dispatcher.Invoke(() =>
         {
-            _discordGames.Refresh();
+            if (SteppingAside)
+                _discordGames.Refresh();
+
             OnForeground(Native.GetForegroundWindow());
         });
     }
+
+    private bool SteppingAside => Host.Plugins.Any(plugin => plugin.StepsAside);
+
+    private void UpdateSteppingAside() =>
+        Arbiter.SetSteppingAside(Host.Plugins.Where(plugin => plugin.StepsAside).Select(plugin => plugin.Id));
 
     private void WatchForeground()
     {
@@ -375,7 +383,7 @@ public partial class App : Application
 
         if (Host.Plugins.FirstOrDefault(plugin => plugin.Manifest?.Processes.Contains(name, StringComparer.OrdinalIgnoreCase) == true) is { } plugin)
             Arbiter.Foreground(plugin.Id);
-        else if (ImagePath(processId) is { } path && _discordGames.Find(path) is { } game)
+        else if (SteppingAside && ImagePath(processId) is { } path && _discordGames.Find(path) is { } game)
             WatchOtherGame(processId, game);
     }
 

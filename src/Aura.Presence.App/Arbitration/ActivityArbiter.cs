@@ -10,6 +10,7 @@ public sealed class ActivityArbiter(Func<ActivityKind, int>? slotOf = null)
     private readonly Dictionary<string, ActivityClaim> _claims = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _foreground = new(StringComparer.Ordinal);
     private readonly Dictionary<int, long> _otherGames = [];
+    private HashSet<string> _steppingAside = [];
     private readonly Func<ActivityKind, int> _slotOf = slotOf ?? (_ => 0);
 
     private string[] _order = [];
@@ -95,6 +96,11 @@ public sealed class ActivityArbiter(Func<ActivityKind, int>? slotOf = null)
         UpdateAndNotify(() => _otherGames.Remove(processId));
     }
 
+    public void SetSteppingAside(IEnumerable<string> sourceIds)
+    {
+        UpdateAndNotify(() => _steppingAside = [.. sourceIds]);
+    }
+
     private void UpdateAndNotify(Action mutate)
     {
         ActivityClaim[] next;
@@ -115,7 +121,8 @@ public sealed class ActivityArbiter(Func<ActivityKind, int>? slotOf = null)
     private List<ActivityClaim> Rank()
     {
         var otherGameAt = _otherGames.Values.DefaultIfEmpty().Max();
-        var claims = _claims.Values.Where(claim => !IsGame(claim) || claim.SourceId == _pinnedSourceId ||
+        var claims = _claims.Values.Where(claim => !_steppingAside.Contains(claim.SourceId) ||
+                                                   claim.SourceId == _pinnedSourceId ||
                                                    _foreground.GetValueOrDefault(claim.SourceId) >= otherGameAt).ToList();
         var gamesAt = claims.Where(IsGame).Select(claim => Position(claim.SourceId)).DefaultIfEmpty().Min();
 
