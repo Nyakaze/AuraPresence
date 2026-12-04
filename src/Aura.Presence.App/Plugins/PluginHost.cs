@@ -15,7 +15,7 @@ public sealed class LoadedPlugin(IPresencePlugin plugin, PluginContext context, 
 
     public string? Folder { get; } = PluginStore.FolderOf(plugin);
 
-    public PluginManifest? Manifest { get; } = PluginStore.FolderOf(plugin) is { } folder ? PluginStore.Read(folder) : null;
+    public PluginManifest? Manifest { get; set; } =PluginStore.FolderOf(plugin) is { } folder ? PluginStore.Read(folder) : null;
 
     public static ToggleSetting StepAsideSetting { get; } = new("stepAside", "Step aside for other games", true,
         "While a game Discord detects that has no Aura plugin was the last one in front, hide this card so Discord shows that game.");

@@ -107,6 +107,7 @@ public partial class App : Application
             {
                 Repos = repos;
                 Catalog = Marketplace.Merge(repos);
+                Dispatcher.Invoke(RefreshManifests);
             }
         }
         finally
@@ -347,7 +348,41 @@ public partial class App : Application
         });
     }
 
-    private bool SteppingAside => Host.Plugins.Any(plugin => plugin.StepsAside);
+    private void RefreshManifests()
+    {
+        var refreshed = false;
+
+        foreach (var plugin in Host.Plugins)
+        {
+            if (plugin is not { Folder: { } folder, Manifest: { } manifest } || Marketplace.Refreshed(manifest, Catalog) is not { } latest)
+                continue;
+
+            plugin.Manifest = latest;
+            refreshed = true;
+
+            try
+            {
+                PluginStore.Write(folder, latest);
+                _log.Info($"Updated the details of '{manifest.InternalName}' {manifest.Version} from its repo.");
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                _log.Warn($"Couldn't save the details of '{manifest.InternalName}': {exception.Message}");
+            }
+        }
+
+        if (!refreshed)
+            return;
+
+        UpdateSteppingAside();
+
+        if (SteppingAside)
+            _discordGames.Refresh();
+
+        QueueRefresh();
+    }
+
+    private bool SteppingAside =>Host.Plugins.Any(plugin => plugin.StepsAside);
 
     private void UpdateSteppingAside() =>
         Arbiter.SetSteppingAside(Host.Plugins.Where(plugin => plugin.StepsAside).Select(plugin => plugin.Id));

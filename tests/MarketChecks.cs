@@ -71,6 +71,14 @@ Check(Marketplace.AutoUpdateFor(Entry("Stremio", "0.9.0"), catalog, api)?.Repo.O
       Marketplace.AutoUpdateFor(installedExtra, catalog, new Version(1, 1)) is null,
     "official updates install by themselves, third-party ones wait for a click");
 
+var listedGame = Entry("Game", "1.0.0") with { Sha256 = new string('a', 64), StepAside = true };
+var gameCatalog = Marketplace.Merge([new RepoResult(Marketplace.OfficialUrl, true, Repo(listedGame), null)]);
+var installedGame = listedGame with { StepAside = false, InstalledFrom = Marketplace.OfficialUrl };
+Check(Marketplace.Refreshed(installedGame, gameCatalog) is { StepAside: true, InstalledFrom: Marketplace.OfficialUrl },
+    "an install written by an older Aura gets the fields it dropped from its repo");
+Check(Marketplace.Refreshed(installedGame with { StepAside = true }, gameCatalog) is null, "an install matching its repo stays as it is");
+Check(Marketplace.Refreshed(installedGame with { Sha256 = new string('b', 64) }, gameCatalog) is null, "a different package keeps its own details");
+
 var root = Path.Combine(Path.GetTempPath(), $"aura-market-checks-{Guid.NewGuid():N}");
 var assemblyBytes = File.ReadAllBytes(typeof(IPresencePlugin).Assembly.Location);
 var assemblyVersion = PluginManifest.Normalize(typeof(IPresencePlugin).Assembly.GetName().Version).ToString();

@@ -158,6 +158,15 @@ public sealed class Marketplace(JsonSettings settings)
             ? source
             : null;
 
+    public static PluginManifest? Refreshed(PluginManifest installed, IReadOnlyList<CatalogEntry> catalog) =>
+        Source(installed, catalog) is { } source &&
+        installed.Sha256 is { Length: > 0 } sha256 &&
+        string.Equals(source.Manifest.Sha256, sha256, StringComparison.OrdinalIgnoreCase) &&
+        source.Manifest with { InstalledFrom = installed.InstalledFrom, ScheduledForDeletion = installed.ScheduledForDeletion } is var refreshed &&
+        JsonSerializer.Serialize(refreshed, PluginStore.Json) != JsonSerializer.Serialize(installed, PluginStore.Json)
+            ? refreshed
+            : null;
+
     public static CatalogEntry? AutoUpdateFor(PluginManifest installed, IReadOnlyList<CatalogEntry> catalog, Version? api = null) =>
         UpdateFor(installed, catalog, api) is { Repo.Official: true } update ? update : null;
 
