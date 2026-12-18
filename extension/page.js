@@ -1,17 +1,7 @@
 (() => {
   function report() {
-    const videos = [...document.querySelectorAll("video")].filter(video => video.duration > 0);
-    const video = videos.find(candidate => !candidate.paused) ?? videos[0];
-
     try {
-      chrome.runtime.sendMessage({
-        type: "page",
-        url: location.href,
-        title: document.title,
-        video: video
-          ? { position: video.currentTime, duration: Number.isFinite(video.duration) ? video.duration : null, paused: video.paused }
-          : null
-      }).catch(stopIfOrphaned);
+      chrome.runtime.sendMessage({ type: "page", url: location.href, title: document.title }).catch(stopIfOrphaned);
     } catch {
       stopIfOrphaned();
     }

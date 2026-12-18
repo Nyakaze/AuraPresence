@@ -203,7 +203,7 @@ var page = context.Browser.PagesOn("www.netflix.com").FirstOrDefault(page => pag
 var json = page is null ? null : await context.Browser.FetchAsync(page, "/some/api?id=1", token);
 ```
 
-- `PagesOn(host)` returns the open tabs on that exact host: URL, title, whether the tab is in front, and the playing `<video>`'s position, duration and paused state. Asking for a host is what makes the extension read it, so poll it (every couple of seconds) while your plugin runs. A host nobody asked for in a minute is dropped.
+- `PagesOn(host)` returns the open tabs on that exact host: URL, title, whether the tab is in front, and the position, duration and paused state of the longest `<video>` in the tab, also when a player from another site plays it in a frame. Asking for a host is what makes the extension read it, so poll it (every couple of seconds) while your plugin runs. A host nobody asked for in a minute is dropped.
 - `FetchAsync(page, path)` runs a GET for a path on the page's own site inside that tab, with the user's sign-in, and returns the body, or `null` if it failed.
 - `IsConnected` says whether any browser has the extension running. Set `"requires": ["browserExtension"]` in your `plugin.json`, so the Marketplace says the plugin needs the extension and its page shows how to add it.
 

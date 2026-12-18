@@ -70,8 +70,24 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (message.type !== "page" || !sender.tab) return;
   connect();
   if (!hosts.includes(new URL(message.url).hostname)) return;
-  send({ ...message, tab: sender.tab.id, active: sender.tab.active });
+  longestVideo(sender.tab.id).then(video => send({ ...message, video, tab: sender.tab.id, active: sender.tab.active }));
 });
+
+async function longestVideo(tabId) {
+  try {
+    const frames = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: videosInFrame });
+    const length = video => video.duration ?? Number.MAX_VALUE;
+    return frames.flatMap(frame => frame.result ?? []).sort((a, b) => length(b) - length(a))[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function videosInFrame() {
+  return [...document.querySelectorAll("video")]
+    .filter(video => video.duration > 0)
+    .map(video => ({ position: video.currentTime, duration: Number.isFinite(video.duration) ? video.duration : null, paused: video.paused }));
+}
 
 chrome.tabs.onRemoved.addListener(tab => send({ type: "gone", tab }));
 
