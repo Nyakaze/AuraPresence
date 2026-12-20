@@ -24,6 +24,7 @@ await ListsAreRead();
 await ChangesWait();
 await ChangesFitEachSite();
 await FailuresCanBeFixed();
+await ChangesStayWithTheirShow();
 RowsAreArranged();
 await ShowPageListsEpisodes();
 Directory.Delete(Folders.Root, recursive: true);
@@ -480,6 +481,87 @@ static async Task FailuresCanBeFixed()
     Check(service.Notices.Count == 0 && service.For("b").PickFor(media) == "42", "a pick ends the notice and is remembered");
     Check(lost.Saved.Single() is { Entry.Id: "42", Change: { Progress: 9, Status: WatchStatus.Watching } } && known.Saved.Count == 0, "the picked show catches up, the other site is left alone");
     Check(service.Shows.Single().Sites["b"].Progress == 9 && !service.NeedsAttention(service.Shows.Single(), "b"), "and is one show from then on");
+}
+
+static async Task ChangesStayWithTheirShow()
+{
+    string[] wrong = [];
+    void Expect(bool condition, string what) => wrong = condition ? wrong : [.. wrong, what];
+
+    var animeList = new FakeSite(animeOnly: true) { Entries = [AnimeEntry("21", "One Piece", 1100, null) with { Ids = new Dictionary<string, string> { ["anilist"] = "21" } }] };
+    var imdb = new Dictionary<string, string> { ["imdb"] = "tt11737520" };
+    var (service, time, store) = Service(("a", animeList), ("s", new FakeSite { Entries = [Entry("8", "One Piece", 2) with { Ids = imdb, LastWatched = new(1, 2), Next = new(1, 3) }] }));
+    store.Add([Watched("One Piece", 1, 2, time.GetUtcNow()) with { Ids = imdb }]);
+    var liveAction = service.Shows.Single(show => !show.IsAnime);
+    Expect(service.Find(liveAction) is { IsAnime: false }, "a live action opens its own page, not the anime's");
+    service.SetStatus(liveAction, WatchStatus.Dropped);
+    Expect(service.Shows.Single(show => show.IsAnime).Status == WatchStatus.Watching && service.Shows.Single(show => !show.IsAnime).Status == WatchStatus.Dropped, "a waiting change shows on its own show only");
+    await service.FlushAsync();
+    Expect(animeList.Saved.Count == 0, "and never reaches the anime");
+
+    async Task<(WatchlistService, WatchStore)> Aired(FakeSite site, string id, int season, int episodes, WatchedEpisode? seen = null)
+    {
+        var clock = new FakeTime();
+        string Video(int part, int number) => $"{{\"id\":\"{id}:{part}:{number}\",\"season\":{part},\"number\":{number},\"name\":\"Part\",\"released\":\"{clock.GetUtcNow().AddDays(-9):yyyy-MM-ddTHH:mm:ssZ}\"}}";
+        var web = new FakeWeb { [$"{id}.json"] = $"{{\"meta\":{{\"videos\":[{string.Join(',', Enumerable.Range(1, season).SelectMany(part => Enumerable.Range(1, episodes).Select(number => Video(part, number))))}]}}}}" };
+        var kept = new WatchStore(NewFolder());
+        var made = new WatchlistService(kept, new AirDates(new AniListClient(new HttpClient(web)), new CinemetaClient(new HttpClient(web)), clock), clock);
+
+        if (seen is not null)
+            kept.Add([seen with { At = clock.GetUtcNow() }]);
+
+        made.For("s").Register(site);
+        await made.RefreshAsync();
+        await made.LoadAirAsync([.. made.Shows]);
+
+        return (made, kept);
+    }
+
+    var tv = new FakeSite { Found = Entry("", "Lost", 0) with { Status = null } };
+    (service, store) = await Aired(tv, "tt9", 5, 10, Watched("Lost", 5, 3, time.GetUtcNow()) with { Ids = new Dictionary<string, string> { ["imdb"] = "tt9" } });
+    Expect(service.AirOf(service.Shows.Single()) is { Episodes.Count: 50 }, "the air dates are known");
+    service.MarkWatched(service.Shows.Single(), new EpisodeRef(5, 4));
+    await service.FlushAsync();
+    Expect(tv.Saved.Single().Change.Watched.SequenceEqual([new(5, 4)]), "a show new to a site gets only the marked episode");
+
+    tv = new FakeSite { Entries = [Entry("1", "Lost", 5) with { LastWatched = new(1, 5), Next = new(1, 6) }] };
+    (service, time, store) = Service(("s", tv));
+    foreach (var number in new[] { 2, 3 })
+        service.For("s").Report(new SyncReport(new NowPlaying { Title = "Lost", Kind = MediaKind.Episode, Season = 5, Episode = number }, SyncOutcome.Failed));
+    await service.RetryAsync(service.Shows.Single(), "s");
+    Expect(tv.Saved.Single().Change.Watched.SequenceEqual([new(5, 2), new(5, 3)]), "trying again sends only the episodes that failed");
+    Expect(store.History.All(episode => episode.Sites["s"] == SyncOutcome.Synced), "and all of them count as synced then");
+
+    var own = new FakeSite(animeOnly: true) { Entries = [AnimeEntry("21", "One Piece", 1154, null)] };
+    var counting = new FakeSite { Entries = [AnimeEntry("7", "One Piece", 1154, 1155)] };
+    (service, _, _) = Service(("a", own), ("s", counting));
+    service.MarkWatched(service.Shows.Single(), new EpisodeRef(null, 1155));
+    await service.FlushAsync();
+    Expect(own.Saved.Single().Change is { Progress: 1155, Status: null }, "another site's episode count doesn't complete a show");
+
+    var part = new FakeSite(animeOnly: true);
+    (service, _, _) = Service(("a", part));
+    service.For("a").Report(new SyncReport(new NowPlaying { Title = "Sword", Kind = MediaKind.Episode, Season = 2, Episode = 14, Genres = ["Anime"] }, SyncOutcome.NoMatch));
+    service.Pick(service.Notices.Single().Show, "a", AnimeEntry("42", "Sword Season 2 Part 2", 0) with { Status = null });
+    Expect(service.Pending!.Text == "Episode 14 isn’t part of it, so it wasn’t marked. Aura remembers this show.", "the message says the episode wasn't marked");
+    await service.FlushAsync();
+    Expect(part.Saved.Single().Change is { Progress: null, Status: WatchStatus.Watching } && service.Notices.Count == 0, "a picked season that is shorter isn't completed");
+
+    var rewatching = new FakeSite(animeOnly: true) { Entries = [AnimeEntry("1", "Sword", 3)] };
+    var done = new FakeSite { Entries = [AnimeEntry("11", "Sword", 12) with { Status = WatchStatus.Completed, ChangedAt = DateTimeOffset.UnixEpoch }] };
+    (service, _, _) = Service(("a", rewatching), ("s", done));
+    service.For("a").Report(new SyncReport(new NowPlaying { Title = "Sword", Kind = MediaKind.Episode, Season = 1, Episode = 4, Genres = ["Anime"] }, SyncOutcome.Failed));
+    await service.RetryAsync(service.Shows.Single(), "a");
+    Expect(rewatching.Saved.Single().Change is { Progress: 4, Status: null }, "trying again during a rewatch sends the failed episode");
+
+    var other = new FakeSite { Entries = [Entry("1", "Futurama", 80) with { Ids = new Dictionary<string, string> { ["imdb"] = "tt8" }, LastWatched = new(8, 2), Next = new(8, 3) }] };
+    (service, store) = await Aired(other, "tt8", 11, 1);
+    Expect(service.AirOf(service.Shows.Single()) is { Episodes.Count: 11 }, "the air dates number the seasons differently");
+    service.MarkWatched(service.Shows.Single(), new EpisodeRef(8, 3));
+    await service.FlushAsync();
+    Expect(other.Saved.SingleOrDefault().Change?.Watched.SequenceEqual([new(8, 3)]) == true && store.History.SingleOrDefault()?.Episode == 3, "an episode the air dates don't know is sent all the same");
+
+    Check(wrong.Length == 0, string.Join(Environment.NewLine + "        ", wrong));
 }
 
 static async Task ShowPageListsEpisodes()

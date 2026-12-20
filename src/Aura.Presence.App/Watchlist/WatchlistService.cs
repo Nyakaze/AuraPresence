@@ -191,7 +191,7 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
         var shows = ShowMerger.Merge(store.Lists.Where(list => _sites.ContainsKey(list.Key)).ToDictionary(), store.History, store.Pick);
 
         return _unfinished.Concat(_waiting is null ? [] : [_waiting]).Aggregate(shows, (current, change) =>
-            [.. current.Select(show => IsSame(show, change.Show) ? Apply(show, change, AirOf(show)) : show)]);
+            Find(current, change.Show) is { } target ? [.. current.Select(show => ReferenceEquals(show, target) ? Apply(show, change, AirOf(show)) : show)] : current);
     }
 
     private async Task ReadAsync(bool force)

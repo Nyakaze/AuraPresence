@@ -50,6 +50,9 @@ public static class ShowMerger
         return shows.FirstOrDefault(SharesId) ?? shows.Where(show => show.IsAnime).FirstOrDefault(SharesTitle) ?? shows.FirstOrDefault(SharesTitle);
     }
 
+    public static bool Contradict(Show one, Show other) =>
+        (one.IsAnime ? AnimeIds : OtherIds).Any(key => one.Ids.TryGetValue(key, out var id) && other.Ids.TryGetValue(key, out var known) && id != known);
+
     private static TitleKey Series(TitleKey key) => key with { Season = TitleKey.WholeSeries };
 
     private sealed class Group

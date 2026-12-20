@@ -25,7 +25,7 @@ public sealed partial class WatchlistService
         }
     }
 
-    public Show? Find(Show show) => Shows.FirstOrDefault(other => IsSame(other, show));
+    public Show? Find(Show show) => Find(Shows, show);
 
     public bool Fits(Show show, string siteId) => _sites.TryGetValue(siteId, out var site) && (show.IsAnime || !site.AnimeOnly);
 
@@ -47,12 +47,15 @@ public sealed partial class WatchlistService
 
     public void Pick(Show show, string siteId, SiteEntry entry)
     {
-        var upTo = Reached(show, siteId);
+        var reached = Reached(show, siteId);
+        var upTo = show.IsAnime && reached?.Number > entry.Episodes ? null : reached;
+        var marked = reached is null ? "" : upTo is null ? $"Episode {reached.Number} isn’t part of it, so it wasn’t marked. " : $"Episode {upTo.Number} marked{On([siteId])}. ";
         var replaced = show.Keys.ToDictionary(key => key, key => store.Pick(key, siteId));
 
-        Wait(new Change(show, $"{(upTo is null ? "" : $"Episode {upTo.Number} marked{On([siteId])}. ")}Aura remembers this show.", [siteId])
+        Wait(new Change(show, $"{marked}Aura remembers this show.", [siteId])
         {
             UpTo = upTo,
+            Failed = Failures(show, siteId),
             Status = upTo is null && entry.Status is null ? show.Status : null,
             Picked = entry,
             Revert = () =>
@@ -75,7 +78,7 @@ public sealed partial class WatchlistService
         lock (_gate)
             unsent = UnsentStatus(show, siteId);
 
-        return Send(new Change(show, "", [siteId]) { UpTo = upTo, Status = unsent ?? (upTo is null ? show.Status : null) });
+        return Send(new Change(show, "", [siteId]) { UpTo = upTo, Failed = Failures(show, siteId), Status = unsent ?? (upTo is null ? show.Status : null) });
     }
 
     public void Undo()
@@ -95,14 +98,10 @@ public sealed partial class WatchlistService
             return Take() is { } change ? Send(change) : _sending;
     }
 
-    private static bool IsSame(Show one, Show other)
-    {
-        var shared = one.Sites.Where(site => other.Sites.ContainsKey(site.Key)).ToList();
-
-        return shared.Count > 0
-            ? shared.Any(site => other.Sites[site.Key].Id == site.Value.Id)
-            : one.Kind == other.Kind && one.Keys.Intersect(other.Keys).Any();
-    }
+    private static Show? Find(IReadOnlyList<Show> shows, Show show) =>
+        shows.FirstOrDefault(other => show.Sites.Any(site => other.Sites.GetValueOrDefault(site.Key)?.Id == site.Value.Id)) ??
+        shows.FirstOrDefault(other => other.Kind == show.Kind && other.IsAnime == show.IsAnime && !other.Sites.Keys.Any(show.Sites.ContainsKey) &&
+                                      !ShowMerger.Contradict(other, show) && other.Keys.Intersect(show.Keys).Any());
 
     private static IReadOnlyList<EpisodeRef> Missing(bool isAnime, int progress, EpisodeRef? last, EpisodeRef? next, EpisodeRef upTo, AirInfo? airs)
     {
@@ -116,29 +115,38 @@ public sealed partial class WatchlistService
         if (start.CompareTo(end) > 0)
             return [];
 
-        if (airs is { Episodes.Count: > 0 })
-            return [.. airs.Episodes.Where(episode => (episode.Season, episode.Number).CompareTo(start) >= 0 && (episode.Season, episode.Number).CompareTo(end) <= 0)
-                .Select(episode => new EpisodeRef(episode.Season, episode.Number))];
+        var aired = (airs?.Episodes ?? []).Select(episode => new EpisodeRef(episode.Season, episode.Number))
+            .Where(episode => Place(episode).CompareTo(start) >= 0 && Place(episode).CompareTo(end) <= 0).ToList();
+
+        if (aired.Contains(new EpisodeRef(end.Item1, end.Item2)))
+            return aired;
 
         return start.Item1 == end.Item1
             ? [.. Enumerable.Range(start.Item2, end.Item2 - start.Item2 + 1).Select(number => new EpisodeRef(end.Item1, number))]
             : [upTo];
     }
 
-    private static EpisodeRef? Reached(Show show, string siteId)
+    private static IReadOnlyList<EpisodeRef> MissingOn(SiteEntry entry, Change change, EpisodeRef upTo, AirInfo? airs)
     {
-        if (show.Kind == MediaKind.Movie)
-            return null;
+        if (change.Show.IsAnime)
+            return Missing(true, entry.Progress, null, null, upTo, airs);
 
-        var failed = show.History.FirstOrDefault(episode => episode.Sites.GetValueOrDefault(siteId) is SyncOutcome.Failed or SyncOutcome.NoMatch);
+        var isPlaced = (entry.Next ?? entry.LastWatched) is not null;
 
-        if (show.IsAnime)
-            return Math.Max(show.Progress, failed?.Episode ?? 0) is > 0 and var number ? new EpisodeRef(null, number) : null;
+        if (change.Failed.Count > 0)
+            return [.. change.Failed.Where(failed => !isPlaced || Missing(false, 0, entry.LastWatched, entry.Next, failed, null).Count > 0)];
 
-        EpisodeRef?[] places = [show.LastWatched, failed?.Episode is { } episode ? new EpisodeRef(failed.Season ?? 1, episode) : null];
-
-        return places.OfType<EpisodeRef>().OrderByDescending(place => (place.Season ?? 1, place.Number)).FirstOrDefault();
+        return isPlaced ? Missing(false, entry.Progress, entry.LastWatched, entry.Next, upTo, airs) : change.Marked.Count > 0 ? change.Marked : [upTo];
     }
+
+    private static IReadOnlyList<EpisodeRef> Failures(Show show, string siteId) =>
+        [.. Unsynced(show, siteId).Select(episode => new EpisodeRef(show.IsAnime ? null : episode.Season ?? 1, episode.Episode!.Value)).Distinct().Reverse()];
+
+    private static IEnumerable<WatchedEpisode> Unsynced(Show show, string siteId) =>
+        show.History.Where(episode => episode.Episode is not null && episode.Sites.GetValueOrDefault(siteId) is SyncOutcome.Failed or SyncOutcome.NoMatch);
+
+    private static EpisodeRef? Reached(Show show, string siteId) =>
+        show.Kind == MediaKind.Movie ? null : Failures(show, siteId).LastOrDefault() ?? (show is { IsAnime: true, Progress: 0 } ? null : show.LastWatched);
 
     private static Show Apply(Show show, Change change, AirInfo? airs)
     {
@@ -147,7 +155,7 @@ public sealed partial class WatchlistService
 
         if (change is { UpTo: { } upTo, Marked.Count: > 0 })
         {
-            var completes = show.IsAnime && upTo.Number >= show.Episodes;
+            var completes = show.IsAnime && airs?.NextAt is null && upTo.Number >= (airs?.Total ?? show.Episodes);
             var next = show.IsAnime ? completes ? null : new EpisodeRef(null, upTo.Number + 1)
                 : airs?.Episodes.FirstOrDefault(episode => (episode.Season, episode.Number).CompareTo((upTo.Season ?? 1, upTo.Number)) > 0) is { } following
                     ? new EpisodeRef(following.Season, following.Number) : null;
@@ -172,9 +180,9 @@ public sealed partial class WatchlistService
 
         if (change.UpTo is { } upTo)
         {
-            var watched = Missing(show.IsAnime, entry.Progress, entry.LastWatched, entry.Next, upTo, airs);
-            var completes = show.IsAnime && upTo.Number >= (entry.Episodes ?? show.Episodes ?? airs?.Total);
-            var wanted = change.Marked.Count > 0 ? WatchStatus.Watching : show.Status;
+            var watched = MissingOn(entry, change, upTo, airs);
+            var completes = show.IsAnime && upTo.Number >= (entry.Episodes ?? airs?.Total);
+            var wanted = change.Marked.Count > 0 || show.Status == WatchStatus.Completed ? WatchStatus.Watching : show.Status;
             var status = change.Status ?? (completes ? WatchStatus.Completed : entry.Status == wanted || entry.Status == WatchStatus.Completed ? null : wanted);
 
             if (watched.Count > 0)
@@ -186,7 +194,7 @@ public sealed partial class WatchlistService
             return status is null || status == entry.Status ? null : new SiteChange(status, null, []);
         }
 
-        var total = change.Status == WatchStatus.Completed && show.Kind != MediaKind.Movie ? entry.Episodes ?? show.Episodes : null;
+        var total = change.Status == WatchStatus.Completed && show.Kind != MediaKind.Movie ? entry.Episodes ?? airs?.Total : null;
         var progress = total > entry.Progress ? total : null;
 
         return change.Status == entry.Status && progress is null ? null : new SiteChange(change.Status, progress, []);
@@ -293,7 +301,7 @@ public sealed partial class WatchlistService
         foreach (var (siteId, outcome) in outcomes)
         {
             if (change.UpTo is not null)
-                store.SetOutcome(marked.Count > 0 ? marked : Find(change.Show)?.History.Take(1).ToList() ?? [], siteId, outcome);
+                store.SetOutcome(marked.Count > 0 ? marked : change.Failed.Count > 0 ? [.. Unsynced(change.Show, siteId)] : [.. change.Show.History.Take(1)], siteId, outcome);
 
             lock (_gate)
             {
@@ -323,6 +331,9 @@ public sealed partial class WatchlistService
             if (entry is null)
                 return SyncOutcome.NoMatch;
 
+            if (change.Show.IsAnime && change.UpTo?.Number > entry.Episodes)
+                return SyncOutcome.Failed;
+
             if (known is null)
                 store.Add([.. marked.Select(episode => episode with { Ids = entry.Ids })]);
 
@@ -351,6 +362,8 @@ public sealed partial class WatchlistService
         public EpisodeRef? UpTo { get; init; }
 
         public IReadOnlyList<EpisodeRef> Marked { get; init; } = [];
+
+        public IReadOnlyList<EpisodeRef> Failed { get; init; } = [];
 
         public SiteEntry? Picked { get; init; }
 
