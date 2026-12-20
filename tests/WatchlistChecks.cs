@@ -8,6 +8,7 @@ using System.Net.Http;
 using Aura.Presence.App;
 using Aura.Presence.App.Arbitration;
 using Aura.Presence.App.Plugins;
+using Aura.Presence.App.Ui;
 using Aura.Presence.App.Watchlist;
 using Aura.Presence.Sdk;
 using Aura.Presence.Services.AniList;
@@ -23,6 +24,8 @@ await ListsAreRead();
 await ChangesWait();
 await ChangesFitEachSite();
 await FailuresCanBeFixed();
+RowsAreArranged();
+await ShowPageListsEpisodes();
 Directory.Delete(Folders.Root, recursive: true);
 Console.WriteLine("All watchlist checks passed.");
 
@@ -479,6 +482,135 @@ static async Task FailuresCanBeFixed()
     Check(service.Shows.Single().Sites["b"].Progress == 9 && !service.NeedsAttention(service.Shows.Single(), "b"), "and is one show from then on");
 }
 
+static async Task ShowPageListsEpisodes()
+{
+    var time = new FakeTime();
+    string Video(int season, int number, int days) =>
+        $"{{\"id\":\"tt9:{season}:{number}\",\"season\":{season},\"number\":{number},\"name\":\"Part {number}\",\"released\":\"{time.GetUtcNow().AddDays(days):yyyy-MM-ddTHH:mm:ssZ}\"}}";
+    string Meta(string id, IEnumerable<string> videos) => $"{{\"meta\":{{\"videos\":[{string.Join(',', videos)}]}}}}";
+    var web = new FakeWeb
+    {
+        ["tt9.json"] = Meta("tt9", Enumerable.Range(1, 10).Select(number => Video(1, number, number <= 7 ? -20 + number : number))),
+        ["tt8.json"] = Meta("tt8", [Video(1, 1, -90), Video(1, 2, -80), Video(2, 1, -9), Video(2, 2, -2)])
+    };
+    var store = new WatchStore(NewFolder());
+    var service = new WatchlistService(store, new AirDates(new AniListClient(new HttpClient(web)), new CinemetaClient(new HttpClient(web)), time), time);
+    Dictionary<string, string> Imdb(string id) => new() { ["imdb"] = id };
+    var tv = new FakeSite("Tv Site")
+    {
+        Entries =
+        [
+            Entry("1", "Dexter", 1) with { Ids = Imdb("tt9"), LastWatched = new(1, 1), Next = new(1, 2) },
+            Entry("2", "Heat", 0) with { Kind = MediaKind.Movie, Status = WatchStatus.Planning },
+            Entry("3", "Lupin", 4) with { Ids = Imdb("tt8"), Status = WatchStatus.Completed }
+        ]
+    };
+    var anime = new FakeSite("Anime Site", animeOnly: true) { Entries = [AnimeEntry("10", "Sword", 9), AnimeEntry("11", "Sword II", 0)] };
+    service.For("tv").Register(tv);
+    service.For("anime").Register(anime);
+    await service.RefreshAsync();
+    ShowPage Page(string title) => new(service.Shows.Single(show => show.Title == title), service, id => id, _ => null);
+
+    await service.LoadAirAsync([.. service.Shows]);
+    var page = Page("Dexter");
+    Check(page.Sites.Select(site => site.Name).SequenceEqual(["Tv Site"]), "a TV show lists no anime site");
+    Check(page.Episodes.Count == 7 && page.Episodes[0].Number == 7 && page.Episodes[^1].Number == 1, "only aired episodes, newest first");
+    Check(page.Episodes.Select(episode => episode.CanMark).SequenceEqual([true, true, true, true, true, false, false]), "the next episode has its own button");
+    Check(page.Episodes[0] is { Name: "Part 7", Detail: "Not watched" } && page.Episodes[^1].Detail == "Watched", "an episode says if it was watched");
+    Check(page.Head.Look is { Progress: "Episode 1 of 10 watched · 6 episodes to watch", NextText: "Mark episode 2 watched" } && page.Head.Look.Facts.StartsWith("Season 1 · Still airing, episode 8 "), "the head sums it up: " + page.Head.Look);
+    var movie = Page("Heat");
+    Check(movie.Episodes.Count == 0 && movie.Head.Statuses.Count == 3 && movie.Head.NextText is null, "a movie has three statuses and no episodes");
+    var lupin = Page("Lupin");
+    Check(lupin.Episodes.All(episode => episode.Detail == "Watched") && lupin.Items.OfType<GroupHeader>().Select(header => header.Title).SequenceEqual(["Synced to", "Season 2", "Season 1"]), "a completed show was watched, season by season");
+    Check(ShowProgress.Of(service.Shows.Single(show => show.Title == "Lupin"), service.AirOf(service.Shows.Single(show => show.Title == "Lupin"))) is { Season: 2, At: 2, Total: 2, Left: 0 }, "a completed show has nothing left");
+    var sword = Page("Sword");
+    Check(sword.Sites.Select(site => site.Name).SequenceEqual(["Anime Site", "Tv Site"]), "an anime lists every site");
+    Check(sword.Episodes.Count == 9 && sword.Sites[0] is { Text: "Watching, 9 episodes", Trouble: null }, "without air dates an anime lists what was watched");
+    Check(sword.Sites[1] is { Text: "Not on your list", Entry: null }, "a site without the show says so");
+
+    service.For("anime").Report(new SyncReport(new NowPlaying { Title = "Lost Show", Kind = MediaKind.Episode, Season = 1, Episode = 3, Genres = ["Anime"] }, SyncOutcome.NoMatch));
+    var lost = Page("Lost Show");
+    var line = lost.Sites[0];
+    Check(line is { Trouble: "No match found for this show", IsPicking: false }, "a missing match says so");
+    line.IsPicking = true;
+    Check(line.Query == "Lost Show", "the search starts with the show's title");
+    await line.SearchAsync("sword");
+    Check(line.Results.Select(result => result.Title).SequenceEqual(["Sword", "Sword II"]), "the search asks the site");
+    line.Pick(line.Results[1]);
+    lost.Update();
+    Check(!line.IsPicking && lost.Sites[0] is { Trouble: null, Entry.Id: "11" } && lost.Sites[0] == line, "a pick closes the search and shows up at once");
+    service.Undo();
+    lost.Update();
+    Check(lost.Sites[0].Trouble is not null, "and can be undone");
+    anime.Error = new HttpRequestException("offline");
+    await line.SearchAsync("sword");
+    Check(line is { Results.Count: 0, Note: "Anime Site can’t be reached right now." }, "a failed search says so");
+}
+
+static void RowsAreArranged()
+{
+    var now = new DateTimeOffset(new DateTime(2026, 12, 20, 15, 0, 0));
+    WatchedEpisode Seen(string title, int episode, double daysAgo) => Watched(title, 1, episode, now.AddDays(-daysAgo)) with { IsAnime = true };
+    WatchedEpisode[] history = [Seen("Playing show", 1, 0.1), Seen("Sword", 9, 1), Seen("Witch", 11, 3), Seen("Lupin", 1, 8)];
+    var lists = new Dictionary<string, SiteList>
+    {
+        ["a"] = new(now, [AnimeEntry("1", "Witch", 11, null), AnimeEntry("2", "Nia Liston", 10, 25), AnimeEntry("3", "Dexter", 1, 10), AnimeEntry("4", "Lupin", 1, 8),
+            AnimeEntry("5", "Sword", 9), AnimeEntry("6", "Playing show", 1, 10), AnimeEntry("7", "Last Boss", 0) with { Status = WatchStatus.Planning }])
+    };
+    var airs = new Dictionary<string, AirInfo>
+    {
+        ["Witch"] = new(null, 11, new(null, 12), now.AddDays(3), [], now),
+        ["Nia Liston"] = new(25, 11, new(null, 12), now.AddDays(2), [], now),
+        ["Dexter"] = new(10, 7, new(null, 8), now.AddDays(1), [], now),
+        ["Playing show"] = new(10, 7, new(null, 8), now.AddDays(1), [], now),
+        ["Sword"] = new(12, 12, null, null, [], now)
+    };
+    var playing = new MediaUpdate("check-video", new NowPlaying
+    {
+        Title = "Playing show", Kind = MediaKind.Episode, Season = 1, Episode = 2, EpisodeTitle = "Fallen", State = PlaybackState.Paused,
+        Position = new TimeSpan(0, 12, 40), Duration = new TimeSpan(0, 59, 29)
+    }, now);
+    var context = new WatchContext(ShowMerger.Merge(lists, history, (_, _) => null), playing, show => airs.GetValueOrDefault(show.Title), (_, _) => [], id => id == "check-video" ? "Stremio" : id, now, 80);
+    var items = WatchRows.Shows(context, WatchStatus.Watching, "");
+    Check(Headers(items).SequenceEqual(["Playing now", "Still airing", "All episodes out"]), "Watching has three groups");
+    Check(Rows(items, "Still airing").SequenceEqual(["Dexter", "Nia Liston", "Witch"]), "the next episode comes first");
+    Check(Rows(items, "All episodes out").SequenceEqual(["Sword", "Lupin"]), "then what was watched last");
+    Check(Rows(items, "Playing now").SequenceEqual(["Playing show"]) && !Rows(items, "Still airing").Contains("Playing show"), "the playing show isn't listed twice");
+    var live = items.OfType<ShowRow>().First();
+    Check(live.Look is { Sub: "Season 1, episode 2: Fallen", When: "Playing in Stremio", Detail: "Counts as watched at 47:35" } && live.Clock == "12:40 / 59:29", "the playing row says where it is");
+    var dexter = items.OfType<ShowRow>().Single(row => row.Look.Title == "Dexter").Look;
+    Check(dexter is { Count: "1 / 10", When: "Episode 8 tomorrow", Detail: "6 episodes to watch", NextText: "Ep 2", Aired: 0.7, Watched: 0.1 }, "an airing row says what's next");
+    var witch = items.OfType<ShowRow>().Single(row => row.Look.Title == "Witch").Look;
+    Check(witch is { Count: "11 / ?", Detail: "You're up to date", NextText: null, Watched: 1 }, "an unknown total has no end");
+    var sword = items.OfType<ShowRow>().Single(row => row.Look.Title == "Sword").Look;
+    Check(sword is { When: "Yesterday in Stremio", Detail: "3 episodes to watch" }, "a finished season says when it was watched");
+    var lupin = items.OfType<ShowRow>().Single(row => row.Look.Title == "Lupin").Look;
+    Check(lupin is { When: "Dec 12 in Stremio", Detail: "7 episodes left", NextText: "Ep 2" }, "without air dates the total counts");
+
+    var idle = WatchRows.Shows(context with { Playing = null }, WatchStatus.Watching, "");
+    Check(Headers(idle).SequenceEqual(["Still airing", "All episodes out"]), "no empty groups");
+    var found = WatchRows.Shows(context, WatchStatus.Dropped, "l");
+    Check(Headers(found).SequenceEqual(["Search results"]) && Rows(found, "Search results").Order().SequenceEqual(["Last Boss", "Lupin", "Nia Liston", "Playing show"]), "search looks through every status");
+    Check(WatchRows.Shows(context, WatchStatus.Paused, "") is [EmptyNote { Title: "Nothing in Paused" }], "an empty list says so");
+    var stranger = WatchRows.Shows(context with { Playing = playing with { Media = playing.Media! with { Title = "Heat", Kind = MediaKind.Movie, Season = null, Episode = null } } }, WatchStatus.Watching, "");
+    Check(Rows(stranger, "Playing now").SequenceEqual(["Heat"]), "something on no list shows while it plays");
+    Check(Rows(stranger, "Still airing").Contains("Playing show"), "and moves nothing else");
+
+    var days = WatchRows.History(context, history, "");
+    Check(Headers(days).SequenceEqual(["Today", "Yesterday", "Thursday, December 17", "Saturday, December 12"]), "the history is grouped by local day");
+    Check(days.OfType<HistoryRow>().First().Look is { Title: "Playing show", Sub: "Season 1 · Episode 1", Source: "Stremio" }, "a history row says what was watched where");
+    Check(WatchRows.History(context, history, "sword").OfType<HistoryRow>().Count() == 1, "search works in the history");
+
+    var shown = new System.Collections.ObjectModel.ObservableCollection<WatchItem>(items);
+    var kept = shown.OfType<ShowRow>().Single(row => row.Look.Title == "Sword");
+    WatchRows.Show(shown, idle);
+    Check(shown.Select(item => item.Id).SequenceEqual(idle.Select(item => item.Id)) && shown.Contains(kept), "an update keeps the rows that stay");
+
+    static IEnumerable<string> Headers(IEnumerable<WatchItem> items) => items.OfType<GroupHeader>().Select(header => header.Title);
+    static IEnumerable<string> Rows(IEnumerable<WatchItem> items, string group) =>
+        items.SkipWhile(item => item is not GroupHeader header || header.Title != group).Skip(1).TakeWhile(item => item is not GroupHeader).OfType<ShowRow>().Select(row => row.Look.Title);
+}
+
 static WatchedEpisode Watched(string title, int? season, int? episode, DateTimeOffset at) =>
     new(title, season, episode, null, MediaKind.Episode, false, new Dictionary<string, string>(), null, "check-video", at);
 
@@ -546,7 +678,7 @@ sealed class FakeSite(string name = "Check Site", bool animeOnly = false, int pe
     }
 
     public Task<IReadOnlyList<SiteEntry>> SearchAsync(string text, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<SiteEntry>>([.. Entries.Where(entry => entry.Title.Contains(text, StringComparison.OrdinalIgnoreCase))]);
+        Error is null ? Task.FromResult<IReadOnlyList<SiteEntry>>([.. Entries.Where(entry => entry.Title.Contains(text, StringComparison.OrdinalIgnoreCase))]) : Task.FromException<IReadOnlyList<SiteEntry>>(Error);
 
     public Task<SiteEntry?> FindAsync(NowPlaying media, CancellationToken cancellationToken) => Task.FromResult(Found);
 

@@ -1,0 +1,128 @@
+<UserControl x:Class="Aura.Presence.App.Ui.ShowView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="clr-namespace:Aura.Presence.App.Ui"
+             Focusable="False">
+    <UserControl.Resources>
+
+        <DataTemplate DataType="{x:Type ui:ShowHead}">
+            <StackPanel Margin="0,24,0,0">
+                <Button Style="{StaticResource Button.Text}" Click="Back_Click">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource Glyph}" Content="{StaticResource G.ChevronLeft}" />
+                        <TextBlock Text="Watchlist" Margin="4,0,0,0" />
+                    </StackPanel>
+                </Button>
+                <DockPanel Margin="0,16,0,0">
+                    <ContentControl DockPanel.Dock="Left" Content="{Binding Look}" ContentTemplate="{StaticResource Poster}" Width="112" Height="158"
+                                    FontSize="32" Margin="0,0,20,0" VerticalAlignment="Top" Focusable="False" />
+                    <StackPanel>
+                        <TextBlock Text="{Binding Look.Title}" Style="{StaticResource H1}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Look.Facts}" Style="{StaticResource Small}" Margin="0,4,0,0" />
+                        <StackPanel Margin="0,14,0,0" Visibility="{Binding Look.HasBar, Converter={StaticResource Shown}}">
+                            <ui:ProgressTrack Height="4" Aired="{Binding Look.Aired}" Watched="{Binding Look.Watched}" />
+                            <TextBlock Text="{Binding Look.Progress}" Style="{StaticResource Small}" Margin="0,8,0,0" />
+                        </StackPanel>
+                        <WrapPanel Margin="0,16,0,0">
+                            <Border Style="{StaticResource Segment.Frame}" Margin="0,0,12,8" Visibility="{Binding CanChange, Converter={StaticResource Shown}}">
+                                <ItemsControl ItemsSource="{Binding Statuses}" Focusable="False">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <RadioButton Style="{StaticResource Segment}" GroupName="ShowStatus" Content="{Binding Status}"
+                                                         IsChecked="{Binding IsChecked, Mode=OneWay}" Click="Status_Click" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
+                            <Button Style="{StaticResource Button.Primary}" Content="{Binding Look.NextText}" Click="Next_Click" Margin="0,0,0,8" VerticalAlignment="Center"
+                                    Visibility="{Binding Look.NextText, Converter={StaticResource Shown}}" />
+                        </WrapPanel>
+                    </StackPanel>
+                </DockPanel>
+            </StackPanel>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type ui:SiteLine}">
+            <Border Style="{StaticResource Row.Frame}">
+                <Grid>
+                    <Border Style="{StaticResource Row.Rule}" Margin="16,0" />
+                    <StackPanel Margin="16,0">
+                        <DockPanel Margin="0,14">
+                            <ContentControl DockPanel.Dock="Left" Content="{Binding Mark}" ContentTemplate="{StaticResource Mark}" Margin="0,0,11,0" Focusable="False"
+                                            VerticalAlignment="Center" />
+                            <Button DockPanel.Dock="Right" Style="{StaticResource Button.SecondarySmall}" Content="{Binding OpenText}" Click="OpenSite_Click"
+                                    VerticalAlignment="Center" Margin="10,0,0,0" Visibility="{Binding Entry, Converter={StaticResource Shown}}" />
+                            <Button x:Name="PickButton" DockPanel.Dock="Right" Style="{StaticResource Button.SecondarySmall}" Content="Pick the show" Click="Pick_Click"
+                                    VerticalAlignment="Center" Margin="10,0,0,0" Visibility="{Binding CanPick, Converter={StaticResource Shown}}" />
+                            <Button DockPanel.Dock="Right" Style="{StaticResource Button.SecondarySmall}" Content="Try again" Click="Retry_Click"
+                                    VerticalAlignment="Center" Margin="10,0,0,0" IsEnabled="{Binding IsIdle}" Visibility="{Binding Trouble, Converter={StaticResource Shown}}" />
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Name}" Style="{StaticResource Strong}" />
+                                <TextBlock x:Name="State" Text="{Binding Text}" Style="{StaticResource Small}" />
+                            </StackPanel>
+                        </DockPanel>
+                        <Border Background="{StaticResource Bg}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="38,0,0,16"
+                                Visibility="{Binding IsPicking, Converter={StaticResource Shown}}">
+                            <StackPanel>
+                                <Grid>
+                                    <TextBox Style="{StaticResource Input}" Padding="36,0,12,0" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
+                                             AutomationProperties.Name="{Binding SearchLabel}" Tag="{Binding SearchLabel}" IsVisibleChanged="Search_IsVisibleChanged" />
+                                    <ContentControl Style="{StaticResource Glyph}" Content="{StaticResource G.Search}" Foreground="{StaticResource Muted}"
+                                                    HorizontalAlignment="Left" Margin="12,0,0,0" IsHitTestVisible="False" />
+                                </Grid>
+                                <TextBlock Text="{Binding Note}" Style="{StaticResource Small}" Margin="0,10,0,0" Visibility="{Binding Note, Converter={StaticResource Shown}}" />
+                                <ItemsControl ItemsSource="{Binding Results}" Focusable="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel Margin="0,12,0,0">
+                                                <Button DockPanel.Dock="Right" Style="{StaticResource Button.SecondarySmall}" Content="Use this" Click="Choose_Click"
+                                                        VerticalAlignment="Center" Margin="12,0,0,0" />
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Small}" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Mark.Bad}" Value="True">
+                    <Setter TargetName="State" Property="Text" Value="{Binding Trouble}" />
+                    <Setter TargetName="State" Property="Foreground" Value="{StaticResource Warn}" />
+                    <Setter TargetName="PickButton" Property="Style" Value="{StaticResource Button.PrimarySmall}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type ui:EpisodeLine}">
+            <Border Style="{StaticResource Row.Frame}">
+                <Grid>
+                    <Border Style="{StaticResource Row.Rule}" Margin="16,0" />
+                    <DockPanel Margin="16,0" MinHeight="64">
+                        <TextBlock DockPanel.Dock="Left" Text="{Binding Number}" MinWidth="26" TextAlignment="Right" Foreground="{StaticResource Muted}"
+                                   VerticalAlignment="Center" Margin="0,0,14,0" />
+                        <ItemsControl DockPanel.Dock="Right" Style="{StaticResource Marks}" ItemsSource="{Binding Marks}" />
+                        <Button DockPanel.Dock="Right" Style="{StaticResource Button.SecondarySmall}" Content="Watched up to here" Click="UpTo_Click"
+                                VerticalAlignment="Center" Visibility="{Binding CanMark, Converter={StaticResource Shown}}" />
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                            <TextBlock Text="{Binding Name}" Style="{StaticResource Strong}" FontWeight="Normal" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Detail}" Style="{StaticResource Small}" />
+                        </StackPanel>
+                    </DockPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+    </UserControl.Resources>
+    <ItemsControl Style="{StaticResource LongList}" ItemsSource="{Binding Items}" />
+</UserControl>

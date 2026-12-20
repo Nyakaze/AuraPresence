@@ -30,11 +30,11 @@ public sealed record ShowProgress(int? Season, int At, int? Total, int Aired, in
         static (int, int) Place(EpisodeRef episode) => (episode.Season ?? 1, episode.Number);
         bool IsAhead(CinemetaEpisode episode) => show.Next is { } next
             ? (episode.Season, episode.Number).CompareTo(Place(next)) >= 0
-            : show.LastWatched is not { } last || (episode.Season, episode.Number).CompareTo(Place(last)) > 0;
+            : show.LastWatched is { } last ? (episode.Season, episode.Number).CompareTo(Place(last)) > 0 : show.Status != WatchStatus.Completed;
 
         var ahead = air.Episodes.Where(IsAhead).ToList();
         var next = show.Next ?? (ahead.FirstOrDefault() is { } first ? new EpisodeRef(first.Season, first.Number) : null);
-        var season = next?.Season ?? show.LastWatched?.Season ?? 1;
+        var season = next?.Season ?? show.LastWatched?.Season ?? air.Episodes[^1].Season;
         var inSeason = air.Episodes.Where(episode => episode.Season == season).ToList();
 
         return new ShowProgress(season, inSeason.Except(ahead).Count(), inSeason.Count, inSeason.Count(episode => episode.AirsAt <= air.At),

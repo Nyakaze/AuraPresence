@@ -78,8 +78,20 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
         }
     }
 
-    public bool NeedsAttention(Show show, string siteId) =>
-        IsMissing(show, siteId) || HasUnsentStatus(show, siteId) || (LastOutcome(show, siteId) == SyncOutcome.Failed && !(show.Sites.GetValueOrDefault(siteId)?.Progress >= show.Progress));
+    public bool NeedsAttention(Show show, string siteId) => Trouble(show, siteId) is not null;
+
+    public string? Trouble(Show show, string siteId) =>
+        IsMissing(show, siteId) ? "No match found for this show"
+        : HasUnsentStatus(show, siteId) || (LastOutcome(show, siteId) == SyncOutcome.Failed && !(show.Sites.GetValueOrDefault(siteId)?.Progress >= show.Progress))
+            ? "The last change didn’t arrive" : null;
+
+    public bool Expects(Show show, string siteId) =>
+        _sites.TryGetValue(siteId, out var site) &&
+        (!site.AnimeOnly || show.IsAnime || show.Sites.Keys.Any(other => _sites.TryGetValue(other, out var known) && known.AnimeOnly));
+
+    public IReadOnlyList<WatchedEpisode> History => store.History;
+
+    public DateTimeOffset Now => _time.GetLocalNow();
 
     public void Dismiss(SyncNotice notice)
     {
@@ -139,15 +151,11 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
             _counted[update.SourceId] = counted;
         }
 
-        store.Add([Watched(media, update.SourceId)]);
+        store.Add([WatchedEpisode.Of(media, update.SourceId, _time.GetUtcNow())]);
         Invalidate();
 
         return ValueTask.CompletedTask;
     }
-
-    private WatchedEpisode Watched(NowPlaying media, string source) =>
-        new(media.Title, media.Season, media.Kind == MediaKind.Movie ? null : media.Episode, media.EpisodeTitle, media.Kind, media.IsAnime, media.Ids,
-            media.PosterUrl, source, _time.GetUtcNow());
 
     private void Register(string pluginId, IWatchSite site)
     {
@@ -168,7 +176,7 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
     private void Report(string pluginId, SyncReport report)
     {
         var media = report.Entry is { } entry ? report.Media with { Ids = entry.Ids.Concat(report.Media.Ids).DistinctBy(id => id.Key).ToDictionary() } : report.Media;
-        store.SetOutcome(store.Add([Watched(media, "")]), pluginId, report.Outcome);
+        store.SetOutcome(store.Add([WatchedEpisode.Of(media, "", _time.GetUtcNow())]), pluginId, report.Outcome);
         _log.Info($"'{media.Title}' season {media.Season?.ToString() ?? "-"} episode {media.Episode?.ToString() ?? "-"} on {pluginId}: {report.Outcome}" +
                   $"{(report.Message is null ? "" : $" ({report.Message})")}.");
 
@@ -267,7 +275,7 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
     private bool IsMissing(Show show, string siteId) =>
         _sites.TryGetValue(siteId, out var site) && site.AnimeOnly && !show.Sites.ContainsKey(siteId) &&
         LastOutcome(show, siteId) == SyncOutcome.NoMatch &&
-        (show.IsAnime || show.Sites.Keys.Any(other => _sites.TryGetValue(other, out var known) && known.AnimeOnly)) &&
+        Expects(show, siteId) &&
         !show.Keys.Any(key => store.Pick(key, siteId) is not null);
 
     private bool HasUnsentStatus(Show show, string siteId)

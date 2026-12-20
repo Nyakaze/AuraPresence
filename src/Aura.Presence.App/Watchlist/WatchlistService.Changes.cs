@@ -285,7 +285,8 @@ public sealed partial class WatchlistService
         var marked = store.Add([.. change.Marked.Select(episode =>
         {
             var media = MediaOf(change.Show, episode);
-            return Watched(media, ByHand) with { Season = media.Season, IsAnime = change.Show.IsAnime, At = now };
+
+            return WatchedEpisode.Of(media, ByHand, now) with { IsAnime = change.Show.IsAnime };
         })]);
         var outcomes = await Task.WhenAll(change.SiteIds.Select(async siteId => (SiteId: siteId, Outcome: await SendAsync(siteId, change, marked))));
 

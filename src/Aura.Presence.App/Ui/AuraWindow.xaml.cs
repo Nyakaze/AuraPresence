@@ -6,6 +6,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using Aura.Presence.App.Watchlist;
 using Aura.Presence.Sdk;
 
 namespace Aura.Presence.App.Ui;
@@ -15,6 +16,8 @@ public partial class AuraWindow : Window
     private readonly MainModel _model = new();
     private readonly MarketPage _market = new();
     private readonly ReposPage _repos = new();
+    private readonly WatchlistPage _watchlist = new();
+    private readonly DispatcherTimer _noteTimer = new() { Interval = TimeSpan.FromSeconds(6) };
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
     private bool _dragging;
 
@@ -26,9 +29,18 @@ public partial class AuraWindow : Window
         {
             foreach (var now in _model.Now)
                 now.Tick();
+
+            if (Page.Content is WatchlistPage)
+                _watchlist.Tick(App.Current);
         };
+        _noteTimer.Tick += (_, _) => HideNote();
         _clock.Start();
-        Closed += (_, _) => _clock.Stop();
+        Closed += (_, _) =>
+        {
+            _clock.Stop();
+            _noteTimer.Stop();
+            _ = App.Current.Watchlist.FlushAsync();
+        };
         Refresh();
         InstalledTab.IsChecked = true;
         Navigate(_model);
@@ -43,6 +55,17 @@ public partial class AuraWindow : Window
         _market.Update(App.Current);
         _repos.Update(App.Current);
         BrowserSetup.Shared.Refresh();
+
+        if (App.Current.Watchlist.Pending is { } pending)
+            ShowNote(pending.Text, true);
+        else if (NoteUndo.Visibility == Visibility.Visible)
+            HideNote();
+
+        if (Page.Content is WatchlistPage)
+            _watchlist.Update(App.Current);
+
+        if (Page.Content is ShowPage show)
+            show.Update();
 
         if (Page.Content is MarketDetailPage detail)
             detail.Item.Refresh();
@@ -113,6 +136,10 @@ public partial class AuraWindow : Window
 
     private void Navigate(object page)
     {
+        var fills = page is ListPage;
+        Scroller.VerticalScrollBarVisibility = fills ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Visible;
+        Page.MaxWidth = fills ? double.PositiveInfinity : 920;
+        Page.Margin = fills ? new Thickness(0) : new Thickness(32, 24, 32, 40);
         Page.Content = page;
         Scroller.ScrollToTop();
 
@@ -130,6 +157,59 @@ public partial class AuraWindow : Window
     private static T ItemOf<T>(object sender) => (T)((FrameworkElement)sender).DataContext;
 
     private void InstalledTab_Click(object sender, RoutedEventArgs e) => Navigate(_model);
+
+    private void WatchlistTab_Click(object sender, RoutedEventArgs e) => OpenWatchlist();
+
+    public void OpenWatchlist()
+    {
+        _watchlist.Update(App.Current);
+        _watchlist.Open();
+        Navigate(_watchlist);
+    }
+
+    public void OpenShow(Show show, string? pickOn = null)
+    {
+        var page = new ShowPage(show, App.Current.Watchlist, App.Current.NameOf, ListPage.IconOf);
+
+        if (page.Sites.FirstOrDefault(site => site.SiteId == pickOn) is { } line)
+            line.IsPicking = true;
+
+        Navigate(page);
+        _ = App.Current.Watchlist.LoadAirAsync([show]);
+    }
+
+    public void OpenPlugin(string? pluginId)
+    {
+        if (_model.Sources.Concat(_model.Helpers).FirstOrDefault(item => item.Id == pluginId) is { } item)
+        {
+            InstalledTab.IsChecked = true;
+            Navigate(new PluginPage(item));
+            return;
+        }
+
+        MarketTab.IsChecked = true;
+        Navigate(_market);
+    }
+
+    public void ShowNote(string text, bool canUndo = false)
+    {
+        NoteText.Text = text;
+        NoteUndo.Visibility = canUndo ? Visibility.Visible : Visibility.Collapsed;
+        Note.Visibility = Visibility.Visible;
+        _noteTimer.Stop();
+
+        if (!canUndo)
+            _noteTimer.Start();
+    }
+
+    private void HideNote()
+    {
+        _noteTimer.Stop();
+        NoteUndo.Visibility = Visibility.Collapsed;
+        Note.Visibility = Visibility.Collapsed;
+    }
+
+    private void Undo_Click(object sender, RoutedEventArgs e) => App.Current.Watchlist.Undo();
 
     private void MarketTab_Click(object sender, RoutedEventArgs e)
     {

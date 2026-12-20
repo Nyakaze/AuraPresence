@@ -35,6 +35,21 @@ public static class ShowMerger
         return [.. groups.All.Where(group => !group.IsEmpty).Select(group => group.ToShow())];
     }
 
+    public static Show Alone(NowPlaying media, DateTimeOffset at) =>
+        Merge(new Dictionary<string, SiteList>(), [WatchedEpisode.Of(media, "", at)], (_, _) => null).Single() with { Progress = 0, History = [], LastWatched = null, Next = null };
+
+    public static Show? Match(IReadOnlyList<Show> shows, NowPlaying media)
+    {
+        var raw = TitleKey.Of(media.Title, media.Season);
+
+        bool SharesId(Show show) => (show.IsAnime ? AnimeIds : OtherIds).Any(key => media.Ids.TryGetValue(key, out var id) && show.Ids.GetValueOrDefault(key) == id);
+        bool SharesTitle(Show show) => (show.Kind == MediaKind.Movie) == (media.Kind == MediaKind.Movie) &&
+            show.Keys.Concat(show.Sites.Values.SelectMany(entry => entry.OtherTitles.Prepend(entry.Title)).Select(title => TitleKey.Of(title, null)))
+                .Any(key => key == raw || (!show.IsAnime && !media.IsAnime && key.Title == raw.Title));
+
+        return shows.FirstOrDefault(SharesId) ?? shows.Where(show => show.IsAnime).FirstOrDefault(SharesTitle) ?? shows.FirstOrDefault(SharesTitle);
+    }
+
     private static TitleKey Series(TitleKey key) => key with { Season = TitleKey.WholeSeries };
 
     private sealed class Group

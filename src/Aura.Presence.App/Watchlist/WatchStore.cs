@@ -11,6 +11,10 @@ public sealed record WatchedEpisode(string Title, int? Season, int? Episode, str
 
     [JsonIgnore]
     public TitleKey Key => TitleKey.Of(Title, Season);
+
+    public static WatchedEpisode Of(NowPlaying media, string source, DateTimeOffset at) =>
+        new(media.Title, media.Season, media.Kind == MediaKind.Movie ? null : media.Episode, media.EpisodeTitle, media.Kind, media.IsAnime, media.Ids,
+            media.PosterUrl, source, at);
 }
 
 public sealed record SiteList(DateTimeOffset ReadAt, IReadOnlyList<SiteEntry> Entries);
