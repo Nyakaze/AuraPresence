@@ -6,6 +6,6 @@ Aura runs in the background and shows what you're doing in other apps as your Di
 
 The Watchlist tab shows what you watched, where it was synced and which shows are still airing. With AniList Sync, MyAnimeList Sync or Simkl Sync set up, you can also mark episodes and change a show's status there, on all your sites at once.
 
-Aura also saves which games you play and what you watch, for a Recap of your year that comes later. It stays on your PC, and you can turn it off or delete it on the Installed tab.
+Aura also keeps a private record of which games you play and what you watch, in `%LOCALAPPDATA%\AuraPresence\recap`. It never leaves your PC. To turn it off, close Aura and set `"saveRecap": false` in `settings.json` next to that folder.
 
 Status: early development. See [docs/PLAN.md](docs/PLAN.md) for the design.

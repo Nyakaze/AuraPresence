@@ -60,26 +60,12 @@ public sealed class RecapStore(string folder)
 
     private readonly JsonFiles _files = new(AppLog.For("Recap"));
 
-    public IReadOnlyList<DateOnly> Days => Directory.Exists(folder)
-        ? [.. Directory.GetFiles(folder, "*.json").Select(Path.GetFileNameWithoutExtension)
-            .Where(name => DateOnly.TryParseExact(name, DayFormat, out _)).Select(name => DateOnly.ParseExact(name!, DayFormat)).Order()]
-        : [];
-
     public RecapDay Load(DateOnly day) => _files.Load<RecapDay>(FileOf(day)) ?? new RecapDay();
 
     public void Save(DateOnly day, RecapDay recap)
     {
         Directory.CreateDirectory(folder);
         _files.Write(FileOf(day), recap);
-    }
-
-    public void Delete()
-    {
-        if (!Directory.Exists(folder))
-            return;
-
-        foreach (var file in Directory.GetFiles(folder))
-            File.Delete(file);
     }
 
     private string FileOf(DateOnly day) => Path.Combine(folder, day.ToString(DayFormat, CultureInfo.InvariantCulture) + ".json");

@@ -31,8 +31,6 @@ public partial class App : Application
     private const string SeasonOnTopSetting = "seasonOnTop";
     private const string WatchViewSetting = "watchView";
     private const string SaveRecapSetting = "saveRecap";
-    private const string RecapNotifiedSetting = "recapNotified";
-    private const string RecapNoteSeenSetting = "recapNoteSeen";
 
     private readonly AppLog _log = AppLog.For("App");
     private Mutex? _instance;
@@ -60,8 +58,6 @@ public partial class App : Application
     public WatchlistService Watchlist { get; private set; } = null!;
 
     public RecapRecorder Recap { get; private set; } = null!;
-
-    public bool ShowsRecapNote => !_settings.Get(RecapNoteSeenSetting, false);
 
     public Marketplace Market { get; private set; } = null!;
 
@@ -346,8 +342,7 @@ public partial class App : Application
         Host.Changed += UpdateGameRules;
         BrowserBridge.Shared.Changed += QueueRefresh;
 
-        NotifyAboutRecap();
-        _ = Task.Run(Recap.Start);
+        Recap.Start();
         _ = StartPluginsAsync();
         _ = Task.Run(() => AppUpdater.RemoveOldFiles(AppContext.BaseDirectory));
 
@@ -676,29 +671,6 @@ public partial class App : Application
         menu.Items.Add(new MenuItem { Header = new TextBlock { Text = HiddenGamesNote, Style = (Style)FindResource("Menu.Note") }, Style = (Style)FindResource("Menu.Status") });
 
         return menu;
-    }
-
-    public void SetRecap(bool on)
-    {
-        Recap.Enabled = on;
-        _settings.Set(SaveRecapSetting, on);
-        _log.Info($"Save for the Recap: {(on ? "on" : "off")}.");
-        CloseRecapNote();
-    }
-
-    public void CloseRecapNote()
-    {
-        _settings.Set(RecapNoteSeenSetting, true);
-        QueueRefresh();
-    }
-
-    private void NotifyAboutRecap()
-    {
-        if (_settings.Get(RecapNotifiedSetting, false))
-            return;
-
-        _settings.Set(RecapNotifiedSetting, true);
-        _tray?.Notify("Aura saves what you play and watch", "It's for your Recap and stays on this PC. Click to open Aura, where you can turn it off.");
     }
 
     private void ToggleOneAtATime()

@@ -6,7 +6,6 @@
 using System.IO;
 using Aura.Presence.App.Arbitration;
 using Aura.Presence.App.Recap;
-using Aura.Presence.App.Ui;
 using Aura.Presence.Sdk;
 
 const string Root = "aura-recap-checks-";
@@ -18,7 +17,6 @@ CardsAreSaved();
 VideosAreSaved();
 TheSwitchCounts();
 ArbiterPassesCardsOn();
-TotalsAreReadable();
 
 foreach (var folder in Directory.GetDirectories(Path.GetTempPath(), Root + "*"))
     Directory.Delete(folder, recursive: true);
@@ -91,8 +89,6 @@ static void MidnightSplits()
     Check(old.Games.Single() is { Continued: false, Open.TotalSeconds: 570 }, "the old year gets its part");
     Check(fresh.Games.Single() is { Continued: true, Open.TotalSeconds: 630 }, "the new year gets the rest, marked as continued");
     Check(old.Shows.Single().Played + fresh.Shows.Single().Played == TimeSpan.FromMinutes(20) && fresh.Shows.Single().Continued, "videos are cut at midnight too");
-    Check(recap.Totals is { Games: 1, Since: { Year: 2026 } } totals && totals.Playing == TimeSpan.FromMinutes(20), "the total spans both days");
-    Check(Loaded(folder, time).Totals == recap.Totals, "the total survives a restart");
 }
 
 static void CardsAreSaved()
@@ -154,7 +150,6 @@ static void VideosAreSaved()
     Check(shows.Count == 2 && shows[0] is { Title: "Sword", Season: 2, Episode: 9, Source: "video", Played.TotalMinutes: 12 }, "a pause doesn't count and doesn't split the episode");
     Check(shows[0].Ids["mal"] == "5", "IDs that come later are added");
     Check(shows[1] is { Episode: 10, Played.TotalMinutes: 4 }, "the next episode is its own entry, music isn't saved");
-    Check(recap.Totals is { Watching.TotalMinutes: 16, Games: 0 }, "watch time adds up");
 }
 
 static void TheSwitchCounts()
@@ -167,11 +162,6 @@ static void TheSwitchCounts()
     recap.Enabled = true;
     Run(time, recap, 5);
     Check(Today(folder).Games.Sum(game => game.Open.TotalMinutes) == 15, "nothing is saved while it is off, what was there stays");
-    File.WriteAllText(Path.Combine(folder, "2026-12-01.json"), "{}");
-    recap.Delete();
-    Check(Directory.GetFiles(folder).Length == 0 && recap.Totals is { Since: null, Games: 0 }, "delete removes every day");
-    Run(time, recap, 2);
-    Check(Today(folder).Games.Single().Open == TimeSpan.FromMinutes(2), "saving goes on after it");
 }
 
 static void ArbiterPassesCardsOn()
@@ -185,31 +175,12 @@ static void ArbiterPassesCardsOn()
     Check(seen is ["one:A", "two:B", "two:"], "every card is passed on, also one Discord doesn't show");
 }
 
-static void TotalsAreReadable()
-{
-    var day = new DateOnly(2026, 12, 20);
-    Check(PresenceText.Recap(new RecapTotals(null, 0, default, default), 2026) == "Nothing saved yet.", "nothing is said plainly");
-    Check(PresenceText.Recap(new RecapTotals(day, 6, TimeSpan.FromHours(42.5), TimeSpan.FromHours(31)), 2026) ==
-          "Since December 20: 42 hours in 6 games, 31 hours of shows and movies.", "both are named");
-    Check(PresenceText.Recap(new RecapTotals(day, 1, TimeSpan.FromMinutes(61), default), 2027) == "Since December 20, 2026: 1 hour in 1 game.", "one is singular, an older year is named");
-    Check(PresenceText.Recap(new RecapTotals(day, 0, default, TimeSpan.FromMinutes(35)), 2026) == "Since December 20: 35 minutes of shows and movies.", "short times are in minutes");
-    Check(PresenceText.Recap(new RecapTotals(day, 1, TimeSpan.FromSeconds(20), default), 2026) == "Since December 20: less than a minute in 1 game.", "a moment is less than a minute");
-}
-
 static (ManualTime, RecapRecorder, string) Fresh()
 {
     var time = new ManualTime();
     var folder = NewFolder();
 
     return (time, new RecapRecorder(new RecapStore(folder), time), folder);
-}
-
-static RecapRecorder Loaded(string folder, TimeProvider time)
-{
-    var recap = new RecapRecorder(new RecapStore(folder), time);
-    recap.LoadPast();
-
-    return recap;
 }
 
 static string NewFolder() => Directory.CreateTempSubdirectory(Root).FullName;

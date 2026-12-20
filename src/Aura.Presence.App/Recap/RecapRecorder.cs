@@ -2,8 +2,6 @@ using Aura.Presence.Sdk;
 
 namespace Aura.Presence.App.Recap;
 
-public readonly record struct RecapTotals(DateOnly? Since, int Games, TimeSpan Playing, TimeSpan Watching);
-
 public sealed class RecapRecorder : IDisposable
 {
     private const int ManyCards = 1000;
@@ -18,14 +16,10 @@ public sealed class RecapRecorder : IDisposable
     private readonly Dictionary<int, Running> _running = [];
     private readonly Dictionary<string, (string Plugin, PresenceActivity Activity)> _cards = [];
     private readonly Dictionary<string, NowPlaying> _playing = [];
-    private readonly HashSet<string> _pastGames = [];
     private ITimer? _timer;
     private DateTimeOffset _last;
     private DateOnly _day;
     private RecapDay _today;
-    private DateOnly? _since;
-    private TimeSpan _pastPlaying;
-    private TimeSpan _pastWatching;
     private int _frontProcess;
     private string? _frontPlugin;
     private bool _enabled = true;
@@ -50,33 +44,7 @@ public sealed class RecapRecorder : IDisposable
         set => Change(() => _enabled = value);
     }
 
-    public RecapTotals Totals
-    {
-        get
-        {
-            lock (_gate)
-            {
-                Count();
-
-                return new RecapTotals(_since ?? (IsEmpty(_today) ? null : _day), _pastGames.Union(_today.Games.Select(game => game.Game)).Count(),
-                    _pastPlaying + Playing(_today), _pastWatching + Watching(_today));
-            }
-        }
-    }
-
-    public void Start()
-    {
-        LoadPast();
-        _timer = _time.CreateTimer(_ => Save(), null, SaveEvery, SaveEvery);
-    }
-
-    public void LoadPast()
-    {
-        var past = _store.Days.Where(day => day != _day).Select(day => (Day: day, Recap: _store.Load(day))).ToList();
-
-        lock (_gate)
-            past.ForEach(day => Remember(day.Day, day.Recap));
-    }
+    public void Start() => _timer = _time.CreateTimer(_ => Save(), null, SaveEvery, SaveEvery);
 
     public void GameStarted(int processId, string game, bool hidden, string? pluginId) =>
         Change(() => _running[processId] = new Running(game, hidden, pluginId));
@@ -116,20 +84,6 @@ public sealed class RecapRecorder : IDisposable
                 _store.Save(_day, _today);
 
             _unsaved = false;
-        }
-    }
-
-    public void Delete()
-    {
-        lock (_gate)
-        {
-            Count();
-            _store.Delete();
-            _today = new RecapDay();
-            _unsaved = false;
-            _since = null;
-            _pastGames.Clear();
-            _pastPlaying = _pastWatching = TimeSpan.Zero;
         }
     }
 
@@ -227,21 +181,9 @@ public sealed class RecapRecorder : IDisposable
         if (_unsaved)
             _store.Save(_day, _today);
 
-        Remember(_day, _today);
         _unsaved = false;
         _day = day;
         _today = _store.Load(day);
-    }
-
-    private void Remember(DateOnly day, RecapDay recap)
-    {
-        if (IsEmpty(recap))
-            return;
-
-        _since = _since < day ? _since : day;
-        _pastGames.UnionWith(recap.Games.Select(game => game.Game));
-        _pastPlaying += Playing(recap);
-        _pastWatching += Watching(recap);
     }
 
     private IEnumerable<(string Name, bool Hidden, bool Front, IEnumerable<PresenceActivity> Cards)> Games()
@@ -273,14 +215,6 @@ public sealed class RecapRecorder : IDisposable
     }
 
     private static int IndexOf(List<ShownCard> cards, ShownCard card) => cards.FindIndex(shown => shown with { Shown = TimeSpan.Zero } == card);
-
-    private static bool IsEmpty(RecapDay day) => day.Games.Count == 0 && day.Shows.Count == 0;
-
-    private static TimeSpan Playing(RecapDay day) => Sum(day.Games.Select(game => game.Open));
-
-    private static TimeSpan Watching(RecapDay day) => Sum(day.Shows.Select(show => show.Played));
-
-    private static TimeSpan Sum(IEnumerable<TimeSpan> times) => times.Aggregate(TimeSpan.Zero, (sum, time) => sum + time);
 
     private sealed record Running(string Name, bool Hidden, string? PluginId);
 }

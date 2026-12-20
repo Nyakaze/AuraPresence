@@ -41,12 +41,6 @@ public sealed class TrayIcon : IDisposable
         Native.ShellNotifyIcon(Native.NimModify, ref data);
     }
 
-    public void Notify(string title, string text)
-    {
-        var data = Data(Native.NifInfo) with { InfoTitle = title, Info = text };
-        Native.ShellNotifyIcon(Native.NimModify, ref data);
-    }
-
     public void ShowMenu(ContextMenu menu)
     {
         Native.SetForegroundWindow(_window.Handle);
@@ -72,7 +66,7 @@ public sealed class TrayIcon : IDisposable
         {
             switch ((int)(lParam.ToInt64() & 0xFFFF))
             {
-                case Native.NinSelect or Native.NinKeySelect or Native.NinBalloonUserClick:
+                case Native.NinSelect or Native.NinKeySelect:
                     Activated?.Invoke();
                     break;
                 case Native.WmContextMenu:
