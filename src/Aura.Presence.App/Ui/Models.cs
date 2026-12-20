@@ -399,6 +399,7 @@ public sealed class MainModel : Observable
     private bool _browserConnected;
     private string _browserList = "";
     private string _orderHint = "";
+    private string? _watchProblem;
 
     public ObservableCollection<PluginItem> Sources { get; } = [];
 
@@ -492,6 +493,12 @@ public sealed class MainModel : Observable
         private set => Set(ref _browserList, value);
     }
 
+    public string? WatchProblem
+    {
+        get => _watchProblem;
+        private set => Set(ref _watchProblem, value);
+    }
+
     public void Update(App app)
     {
         var plugins = app.Host.Plugins;
@@ -507,6 +514,7 @@ public sealed class MainModel : Observable
             Sources[i].MoveLabel = $"Move {Sources[i].Name}, {i + 1} of {Sources.Count}. Use the arrow keys.";
 
         Count = plugins.Count;
+        WatchProblem = app.WatchProblem;
         OrderHint = app.Arbiter.OneAtATime
             ? "When two plugins have something to show, the higher one wins. Drag to change the order."
             : "Watching and Playing show side by side. When two plugins show the same kind, the higher one wins. Drag to change the order.";

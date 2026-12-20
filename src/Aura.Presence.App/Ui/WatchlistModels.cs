@@ -58,16 +58,44 @@ public sealed class StatusOption(WatchStatus status) : Observable
     }
 }
 
-public sealed class NoticeCard(SyncNotice notice, string siteName) : WatchItem
+public sealed class NoticeCard(IReadOnlyList<SyncNotice> notices, string siteName) : WatchItem
 {
-    public override string Id => $"notice:{notice.SiteId}:{notice.Show.Key}";
+    private const int NamedShows = 3;
 
-    public SyncNotice Notice => notice;
+    private bool _isIdle = true;
 
-    public string Title => $"{notice.Show.Title} isn’t reaching {siteName}";
+    public override string Id { get; } = notices[0].IsFailure ? $"failed:{notices[0].SiteId}" : $"notice:{notices[0].SiteId}:{notices[0].Show.Key}";
 
-    public string Text => $"Aura found no match for {WatchRows.SeasonOf(notice.Show, null).ToLowerInvariant()}" +
-                          $"{(notice.Episode is { } episode ? $", episode {episode}" : "")}. Pick the show once and later episodes follow.";
+    public IReadOnlyList<SyncNotice> Notices { get; private set; } = notices;
+
+    public string SiteName => siteName;
+
+    public bool IsIdle
+    {
+        get => _isIdle;
+        set => Set(ref _isIdle, value);
+    }
+
+    public string Title => Notices.Count == 1 ? $"{Notices[0].Show.Title} isn’t reaching {siteName}" : $"{Notices.Count} shows aren’t reaching {siteName}";
+
+    public string Button => Notices[0].IsFailure ? "Try again" : "Pick the show";
+
+    public string Text => Notices switch
+    {
+        [{ IsFailure: false, Show: var show, Episode: var episode }] => $"Aura found no match for {WatchRows.SeasonOf(show, null).ToLowerInvariant()}" +
+            $"{(episode is { } number ? $", episode {number}" : "")}. Pick the show once and later episodes follow.",
+        [{ Episode: { } number }] => $"Episode {number} didn’t arrive.",
+        [_] => "The last change didn’t arrive.",
+        _ => string.Join(", ", Notices.Take(NamedShows).Select(notice => notice.Show.Title)) + (Notices.Count > NamedShows ? $" and {Notices.Count - NamedShows} more" : "")
+    };
+
+    public override void Take(WatchItem fresh)
+    {
+        Notices = ((NoticeCard)fresh).Notices;
+
+        foreach (var name in new[] { nameof(Title), nameof(Text) })
+            Raise(name);
+    }
 }
 
 public sealed class SetupCard(string title, string text, string button, string? pluginId) : WatchItem
@@ -88,6 +116,7 @@ public sealed class WatchToolbar : WatchItem
     private bool _showsHistory;
     private string _query = "";
     private string _readText = "";
+    private bool _showsSeason;
     private WatchStatus _filter;
 
     public event Action? Changed;
@@ -118,6 +147,18 @@ public sealed class WatchToolbar : WatchItem
 
     public WatchStatus Filter => _filter;
 
+    public bool CanShowSeason => _filter == WatchStatus.Watching && _query.Trim().Length == 0;
+
+    public bool ShowsSeason
+    {
+        get => _showsSeason;
+        set
+        {
+            if (Set(ref _showsSeason, value))
+                Changed?.Invoke();
+        }
+    }
+
     public string ReadText
     {
         get => _readText;
@@ -136,6 +177,8 @@ public sealed class WatchToolbar : WatchItem
     {
         foreach (var option in Statuses)
             option.IsChecked = _query.Trim().Length == 0 && option.Status == _filter;
+
+        Raise(nameof(CanShowSeason));
 
         Changed?.Invoke();
     }
@@ -189,7 +232,7 @@ public abstract class ListPage : Observable
 
 public sealed class WatchlistPage : ListPage
 {
-    private const string TrackingCategory = "Tracking";
+    public const string TrackingCategory = "Tracking";
 
     private static readonly PageEnd End = new();
 
@@ -199,7 +242,12 @@ public sealed class WatchlistPage : ListPage
     public WatchlistPage()
     {
         Items.Add(_toolbar);
-        _toolbar.Changed += () => Update(App.Current);
+        _toolbar.ShowsSeason = App.Current.SeasonOnTop;
+        _toolbar.Changed += () =>
+        {
+            App.Current.SeasonOnTop = _toolbar.ShowsSeason;
+            Update(App.Current);
+        };
     }
 
     public void Open() => _ = App.Current.Watchlist.RefreshAsync();
@@ -207,7 +255,7 @@ public sealed class WatchlistPage : ListPage
     public void Update(App app)
     {
         var service = app.Watchlist;
-        var context = ContextOf(service, app.NameOf, IconOf);
+        var context = ContextOf(service, app.NameOf, IconOf) with { SeasonOnTop = _toolbar.ShowsSeason };
         var sites = string.Join(',', service.Sites.Keys.Order(StringComparer.Ordinal));
 
         if (sites != _sites)
@@ -222,7 +270,7 @@ public sealed class WatchlistPage : ListPage
         Tick(app);
         WatchRows.Show(Items,
         [
-            .. service.Notices.Take(1).Select(notice => new NoticeCard(notice, service.Sites[notice.SiteId].Name)),
+            .. Notices(service),
             .. Setup(app),
             _toolbar,
             .. _toolbar.ShowsHistory ? WatchRows.History(context, service.History, _toolbar.Query) : WatchRows.Shows(context, _toolbar.Filter, _toolbar.Query),
@@ -252,6 +300,15 @@ public sealed class WatchlistPage : ListPage
         { TotalDays: < 2 } => "yesterday",
         _ => $"{(int)age.TotalDays} days ago"
     };
+
+    private static IEnumerable<NoticeCard> Notices(WatchlistService service)
+    {
+        var notices = service.Notices;
+        NoticeCard CardOf(IReadOnlyList<SyncNotice> about) => new(about, service.Sites.GetValueOrDefault(about[0].SiteId)?.Name ?? about[0].SiteId);
+
+        return notices.Where(notice => notice.IsFailure).GroupBy(notice => notice.SiteId).Select(failed => CardOf([.. failed]))
+            .Concat(notices.Where(notice => !notice.IsFailure).Take(1).Select(notice => CardOf([notice])));
+    }
 
     private static IEnumerable<SetupCard> Setup(App app)
     {

@@ -25,13 +25,14 @@ public sealed record AniListMedia(
     public bool IsMovie => Format == "MOVIE";
 }
 
-public sealed record AniListAiring(int Id, int? MalId, string? Status, int? Episodes, int? NextEpisode, DateTimeOffset? NextAt);
+public sealed record AniListAiring(int Id, int? MalId, string? Status, int? Episodes, int? NextEpisode, DateTimeOffset? NextAt,
+    string? Season, int? SeasonYear);
 
 public sealed class AniListClient : IDisposable
 {
     private const int PageSize = 50;
 
-    private const string AiringFields = "id idMal status episodes nextAiringEpisode { episode airingAt }";
+    private const string AiringFields = "id idMal status episodes season seasonYear nextAiringEpisode { episode airingAt }";
 
     private const string MediaFields = "id type format title { romaji english } coverImage { large }";
 
@@ -147,7 +148,9 @@ public sealed class AniListClient : IDisposable
             AniListGraphQl.Text(media, "status"),
             AniListGraphQl.Number(media, "episodes"),
             airs ? AniListGraphQl.Number(next, "episode") : null,
-            airs ? DateTimeOffset.FromUnixTimeSeconds(next.GetProperty("airingAt").GetInt64()) : null);
+            airs ? DateTimeOffset.FromUnixTimeSeconds(next.GetProperty("airingAt").GetInt64()) : null,
+            AniListGraphQl.Text(media, "season"),
+            AniListGraphQl.Number(media, "seasonYear"));
     }
 
     private async Task<AniListMedia?> SearchAsync(string search, string requiredTitle, AniListMediaType type,

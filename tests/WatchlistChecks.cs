@@ -25,6 +25,7 @@ await ChangesWait();
 await ChangesFitEachSite();
 await FailuresCanBeFixed();
 await ChangesStayWithTheirShow();
+await FailuresGiveNotices();
 RowsAreArranged();
 await ShowPageListsEpisodes();
 Directory.Delete(Folders.Root, recursive: true);
@@ -230,7 +231,7 @@ static async Task AirDatesCount()
     {
         ["graphql"] = """
             {"data":{"Page":{"media":[
-              {"id":1,"idMal":11,"status":"RELEASING","episodes":25,"nextAiringEpisode":{"episode":12,"airingAt":1798300800}},
+              {"id":1,"idMal":11,"status":"RELEASING","episodes":25,"season":"FALL","seasonYear":2026,"nextAiringEpisode":{"episode":12,"airingAt":1798300800}},
               {"id":2,"idMal":12,"status":"FINISHED","episodes":12,"nextAiringEpisode":null},
               {"id":3,"idMal":null,"status":"RELEASING","episodes":null,"nextAiringEpisode":null}]}}}
             """,
@@ -249,6 +250,7 @@ static async Task AirDatesCount()
     Check(air.For(dexter)!.Next == new EpisodeRef(2, 8), "a TV show's next air date is its first episode still to come");
     progress = ShowProgress.Of(airing, air.For(airing));
     Check(progress is { At: 10, Total: 25, Aired: 11, Left: 1 } && air.For(airing)!.Next == new EpisodeRef(null, 12), "an airing anime counts what is out");
+    Check(air.For(airing)!.Season == new AnimeSeason("FALL", 2026) && air.For(byMal)!.Season is null, "an anime's season is known");
     progress = ShowProgress.Of(unknown, air.For(unknown));
     Check(progress is { At: 11, Total: null, Left: 0 } && progress.NextToWatch == new EpisodeRef(null, 12), "an unknown total works");
     Check(ShowProgress.Of(byMal, air.For(byMal)) is { Aired: 12, Left: 0, NextToWatch: null }, "a finished anime found by its MyAnimeList id");
@@ -273,6 +275,8 @@ static async Task AirDatesCount()
     Check(WhenText.Of(now.AddDays(2), now) == "on Tuesday", "a weekday within six days");
     Check(WhenText.Of(now.AddDays(7), now) == "on December 27", "the same weekday next week is a date");
     Check(WhenText.Of(now.AddDays(15), now) == "on January 4", "a date after that");
+    Check(WhenText.Of(now.AddDays(201), now) == "on Jul 9, 2027", "a far date in another year says which");
+    Check(AnimeSeason.Of(now) == new AnimeSeason("FALL", 2026) && AnimeSeason.Of(now.AddDays(15)) == new AnimeSeason("WINTER", 2027), "a season is a quarter of the year");
 
     static Show Merged(SiteEntry entry) =>
         ShowMerger.Merge(new Dictionary<string, SiteList> { ["a"] = new(DateTimeOffset.UnixEpoch, [entry]) }, [], (_, _) => null).Single();
@@ -483,6 +487,44 @@ static async Task FailuresCanBeFixed()
     Check(service.Shows.Single().Sites["b"].Progress == 9 && !service.NeedsAttention(service.Shows.Single(), "b"), "and is one show from then on");
 }
 
+static async Task FailuresGiveNotices()
+{
+    var simkl = new FakeSite("Simkl") { Entries = [Entry("1", "Lost", 5) with { LastWatched = new(1, 5), Next = new(1, 6) }, AnimeEntry("2", "Sword", 9)] };
+    var (service, time, store) = Service(("s", simkl));
+    NowPlaying Media(string title, int episode) => new() { Title = title, Kind = MediaKind.Episode, Season = 1, Episode = episode };
+    service.For("s").Report(new SyncReport(Media("Lost", 6), SyncOutcome.Failed));
+    service.For("s").Report(new SyncReport(Media("Sword", 10), SyncOutcome.Failed));
+    Check(service.Notices.Count == 2 && service.Notices.All(notice => notice is { IsFailure: true, SiteId: "s" }), "every failed sync gives a notice, TV shows too");
+    Check(service.Notices.Single(notice => notice.Show.Title == "Lost").Episode == 6, "it names the episode");
+    var card = new NoticeCard(service.Notices, "Simkl");
+    Check(card is { Title: "2 shows aren’t reaching Simkl", Button: "Try again" } && card.Text.Contains("Lost") && card.Text.Contains("Sword"), "several failures share a card");
+
+    service.Dismiss(service.Notices.Single(notice => notice.Show.Title == "Lost"));
+    Check(service.Notices.Single().Show.Title == "Sword" && service.NeedsAttention(service.Shows.Single(show => show.Title == "Lost"), "s"), "a dismissed failure stays quiet, the mark stays");
+    time.Advance(TimeSpan.FromMinutes(30));
+    service.For("s").Report(new SyncReport(Media("Lost", 7), SyncOutcome.Failed));
+    Check(service.Notices.Count == 2, "the next failure is a new notice");
+    Check(new NoticeCard([service.Notices.Single(notice => notice.Show.Title == "Lost")], "Simkl") is { Title: "Lost isn’t reaching Simkl", Text: "Episode 7 didn’t arrive." }, "one failure names its episode");
+
+    foreach (var notice in service.Notices)
+        await service.RetryAsync(notice.Show, notice.SiteId);
+
+    Check(service.Notices.Count == 0, "trying again clears them");
+    service.For("s").Report(new SyncReport(Media("Lost", 5), SyncOutcome.Failed));
+    Check(service.Notices.Count == 0, "an episode the site already has isn't missing");
+
+    simkl.Error = new HttpRequestException("offline");
+    service.SetStatus(service.Shows.Single(show => show.Title == "Sword"), WatchStatus.Paused);
+    await service.FlushAsync();
+    Check(service.Notices.Single() is { IsFailure: true, Episode: null } && new NoticeCard(service.Notices, "Simkl").Text == "The last change didn’t arrive.", "a status that didn't arrive gives one too");
+    service.Dismiss(service.Notices.Single());
+    Check(service.Notices.Count == 0, "and can be put off");
+
+    simkl.Error = null;
+    service.For("s").Report(new SyncReport(Media("Nowhere", 1), SyncOutcome.NoMatch));
+    Check(service.Notices.Single() is { IsFailure: false, Episode: 1 }, "a show Simkl doesn't know gives a notice as well");
+}
+
 static async Task ChangesStayWithTheirShow()
 {
     string[] wrong = [];
@@ -577,6 +619,7 @@ static async Task ShowPageListsEpisodes()
               {"id":13,"idMal":null,"status":"FINISHED","episodes":12,"nextAiringEpisode":null}] } } }
             """,
         ["tt9.json"] = Meta("tt9", Enumerable.Range(1, 10).Select(number => Video(1, number, number <= 7 ? -20 + number : number))),
+        ["tt7.json"] = Meta("tt7", [Video(1, 1, -90), Video(2, 1, 200)]),
         ["tt8.json"] = Meta("tt8", [Video(1, 1, -90), Video(1, 2, -80), Video(2, 1, -9), Video(2, 2, -2)])
     };
     var store = new WatchStore(NewFolder());
@@ -588,7 +631,8 @@ static async Task ShowPageListsEpisodes()
         [
             Entry("1", "Dexter", 1) with { Ids = Imdb("tt9"), LastWatched = new(1, 1), Next = new(1, 2) },
             Entry("2", "Heat", 0) with { Kind = MediaKind.Movie, Status = WatchStatus.Planning },
-            Entry("3", "Lupin", 4) with { Ids = Imdb("tt8"), Status = WatchStatus.Completed }
+            Entry("3", "Lupin", 4) with { Ids = Imdb("tt8"), Status = WatchStatus.Completed },
+            Entry("4", "Waiting", 1) with { Ids = Imdb("tt7"), LastWatched = new(1, 1) }
         ]
     };
     var anime = new FakeSite("Anime Site", animeOnly: true) { Entries = [AnimeEntry("10", "Sword", 9), AnimeEntry("11", "Sword II", 0), AnimeEntry("12", "Bow", 3, 25) with { Ids = new Dictionary<string, string> { ["anilist"] = "12" } }, AnimeEntry("13", "Axe", 3) with { Ids = new Dictionary<string, string> { ["anilist"] = "13" } }] };
@@ -604,6 +648,8 @@ static async Task ShowPageListsEpisodes()
     Check(page.Episodes.Select(episode => episode.CanMark).SequenceEqual([true, true, true, true, true, false, false]), "the next episode has its own button");
     Check(page.Episodes[0] is { Name: "Part 7", Detail: "Not watched" } && page.Episodes[^1].Detail == "Watched", "an episode says if it was watched");
     Check(page.Head.Look is { Progress: "Episode 1 of 10 watched · 6 episodes to watch", NextText: "Mark episode 2 watched" } && page.Head.Look.Facts.StartsWith("Season 1 · Still airing, episode 8 "), "the head sums it up: " + page.Head.Look);
+    var waiting = new ShowPage(service.Shows.Single(show => show.Title == "Waiting"), service, id => id, _ => null);
+    Check(waiting.Head.Look.Facts.StartsWith("Season 2 · Starts on "), "a season to come is named once: " + waiting.Head.Look.Facts);
     var movie = Page("Heat");
     Check(movie.Episodes.Count == 0 && movie.Head.Statuses.Count == 3 && movie.Head.NextText is null, "a movie has three statuses and no episodes");
     var lupin = Page("Lupin");
@@ -683,6 +729,37 @@ static void RowsAreArranged()
     var stranger = WatchRows.Shows(context with { Playing = playing with { Media = playing.Media! with { Title = "Heat", Kind = MediaKind.Movie, Season = null, Episode = null } } }, WatchStatus.Watching, "");
     Check(Rows(stranger, "Playing now").SequenceEqual(["Heat"]), "something on no list shows while it plays");
     Check(Rows(stranger, "Still airing").Contains("Playing show"), "and moves nothing else");
+
+    CinemetaEpisode Part(int season, int number, double inDays) => new(season, number, "Part", now.AddDays(inDays));
+    AirInfo Tv(params CinemetaEpisode[] parts) => new(parts.Length, parts.Count(part => part.AirsAt <= now),
+        parts.Where(part => part.AirsAt > now).Select(part => new EpisodeRef(part.Season, part.Number)).FirstOrDefault(), parts.Where(part => part.AirsAt > now).Select(part => (DateTimeOffset?)part.AirsAt).FirstOrDefault(), parts, now);
+    SiteEntry Series(string id, string title, int season, int number) => Entry(id, title, number) with { LastWatched = new(season, number) };
+    var seriesAirs = new Dictionary<string, AirInfo>
+    {
+        ["Silo"] = Tv(Part(3, 1, -90), Part(3, 2, -80), Part(4, 1, 201), Part(4, 2, 208)),
+        ["Emily"] = Tv(Part(5, 1, -300), Part(5, 2, -290), Part(6, 1, 4)),
+        ["Soon"] = Tv(Part(1, 1, -300), Part(2, 1, 3)),
+        ["Break"] = Tv(Part(1, 1, -9), Part(1, 2, 37)),
+        ["Unborn"] = new(12, 0, new(null, 1), now.AddDays(60), [], now)
+    };
+    var waiting = new WatchContext(ShowMerger.Merge(new Dictionary<string, SiteList> { ["s"] = new(now, [Series("1", "Silo", 3, 2), Series("2", "Emily", 5, 1), Series("3", "Soon", 1, 1), Series("4", "Break", 1, 1), AnimeEntry("5", "Unborn", 0)]) }, [], (_, _) => null),
+        null, show => seriesAirs[show.Title], (_, _) => [], id => id, now, 80);
+    var later = WatchRows.Shows(waiting, WatchStatus.Watching, "");
+    Check(Rows(later, "Still airing").SequenceEqual(["Soon", "Break"]), "a season counts as airing once it runs or starts within a week");
+    Check(Rows(later, "All episodes out").SequenceEqual(["Emily"]), "a show with episodes left isn't waiting for the next season");
+    Check(Headers(later).Last() == "Coming later" && Rows(later, "Coming later").SequenceEqual(["Unborn", "Silo"]), "a season months away waits at the end");
+    Check(later.OfType<ShowRow>().Last().Look is { When: "Season 4 on Jul 9, 2027", Detail: "You're up to date" }, "and says when it starts");
+
+    airs["Dexter"] = airs["Dexter"] with { Season = new("FALL", 2026) };
+    airs["Sword"] = airs["Sword"] with { Season = new("FALL", 2026) };
+    airs["Nia Liston"] = airs["Nia Liston"] with { Season = new("SUMMER", 2026) };
+    airs["Playing show"] = airs["Playing show"] with { Season = new("FALL", 2026) };
+    Check(!Headers(WatchRows.Shows(context, WatchStatus.Watching, "")).Contains("Current season"), "the current season is only shown when it's on");
+    var seasonal = WatchRows.Shows(context with { SeasonOnTop = true }, WatchStatus.Watching, "");
+    Check(Headers(seasonal).SequenceEqual(["Playing now", "Current season", "Still airing", "All episodes out"]), "the current season comes first, after what plays");
+    Check(seasonal.OfType<GroupHeader>().ElementAt(1).Hint == "Fall 2026 · Next episode first", "it names the season");
+    Check(Rows(seasonal, "Current season").SequenceEqual(["Dexter", "Sword"]) && Rows(seasonal, "Still airing").SequenceEqual(["Nia Liston", "Witch"]) && Rows(seasonal, "All episodes out").SequenceEqual(["Lupin"]), "its anime aren't listed twice");
+    Check(!Headers(WatchRows.Shows(context with { SeasonOnTop = true }, WatchStatus.Planning, "")).Contains("Current season"), "only what is being watched is in it");
 
     var days = WatchRows.History(context, history, "");
     Check(Headers(days).SequenceEqual(["Today", "Yesterday", "Thursday, December 17", "Saturday, December 12"]), "the history is grouped by local day");

@@ -103,12 +103,13 @@ public sealed partial class WatchlistService
         shows.FirstOrDefault(other => other.Kind == show.Kind && other.IsAnime == show.IsAnime && !other.Sites.Keys.Any(show.Sites.ContainsKey) &&
                                       !ShowMerger.Contradict(other, show) && other.Keys.Intersect(show.Keys).Any());
 
+    private static (int, int) Place(EpisodeRef episode) => (episode.Season ?? 1, episode.Number);
+
     private static IReadOnlyList<EpisodeRef> Missing(bool isAnime, int progress, EpisodeRef? last, EpisodeRef? next, EpisodeRef upTo, AirInfo? airs)
     {
         if (isAnime)
             return [.. Enumerable.Range(progress + 1, Math.Max(0, upTo.Number - progress)).Select(number => new EpisodeRef(null, number))];
 
-        static (int, int) Place(EpisodeRef episode) => (episode.Season ?? 1, episode.Number);
         var start = next is not null ? Place(next) : last is not null ? (last.Season ?? 1, last.Number + 1) : (1, 1);
         var end = Place(upTo);
 
@@ -307,6 +308,8 @@ public sealed partial class WatchlistService
             {
                 foreach (var key in change.Show.Keys)
                 {
+                    _quietStatuses.Remove((siteId, key));
+
                     if (outcome is SyncOutcome.Failed && change.Status is { } status)
                         _unsentStatuses[(siteId, key)] = status;
                     else

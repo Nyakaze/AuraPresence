@@ -32,12 +32,24 @@ public partial class WatchlistView : UserControl
     private void Status_Click(object sender, RoutedEventArgs e) =>
         ((WatchlistPage)DataContext).Items.OfType<WatchToolbar>().Single().Choose(ItemOf<StatusOption>(sender).Status);
 
-    private void Dismiss_Click(object sender, RoutedEventArgs e) => App.Current.Watchlist.Dismiss(ItemOf<NoticeCard>(sender).Notice);
+    private void Dismiss_Click(object sender, RoutedEventArgs e) => ItemOf<NoticeCard>(sender).Notices.ToList().ForEach(App.Current.Watchlist.Dismiss);
 
-    private void PickNotice_Click(object sender, RoutedEventArgs e)
+    private async void Notice_Click(object sender, RoutedEventArgs e)
     {
-        var notice = ItemOf<NoticeCard>(sender).Notice;
-        Owner.OpenShow(notice.Show, notice.SiteId);
+        var card = ItemOf<NoticeCard>(sender);
+
+        if (card.Notices is [{ IsFailure: false } missing])
+        {
+            Owner.OpenShow(missing.Show, missing.SiteId);
+            return;
+        }
+
+        var owner = Owner;
+        card.IsIdle = false;
+        await Task.WhenAll(card.Notices.Select(notice => App.Current.Watchlist.RetryAsync(notice.Show, notice.SiteId)));
+        card.IsIdle = true;
+        owner.ShowNote(App.Current.Watchlist.Notices.Any(notice => notice.IsFailure && notice.SiteId == card.Notices[0].SiteId)
+            ? $"{card.SiteName} can’t be reached right now" : $"{card.SiteName} is up to date");
     }
 
     private void Setup_Click(object sender, RoutedEventArgs e) => Owner.OpenPlugin(ItemOf<SetupCard>(sender).PluginId);

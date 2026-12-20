@@ -25,24 +25,28 @@
                     <TextBlock Text="{Binding ReadText}" Style="{StaticResource Small}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="16,0,0,0" />
                 </DockPanel>
-                <ItemsControl ItemsSource="{Binding Statuses}" Focusable="False" Margin="0,16,0,0"
-                              Visibility="{Binding ShowsHistory, Converter={StaticResource Shown}, ConverterParameter=invert}">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <WrapPanel />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <RadioButton Style="{StaticResource Chip}" GroupName="WatchStatus" IsChecked="{Binding IsChecked, Mode=OneWay}" Click="Status_Click">
-                                <TextBlock>
-                                    <Run Text="{Binding Status, Mode=OneWay}" />
-                                    <Run Text="{Binding Count, Mode=OneWay}" FontWeight="Normal" Foreground="{StaticResource Muted}" />
-                                </TextBlock>
-                            </RadioButton>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                <DockPanel Margin="0,16,0,0" Visibility="{Binding ShowsHistory, Converter={StaticResource Shown}, ConverterParameter=invert}">
+                    <CheckBox DockPanel.Dock="Right" Style="{StaticResource Check}" Content="Current season" IsChecked="{Binding ShowsSeason}" VerticalAlignment="Center"
+                              Margin="12,0,0,0" ToolTip="Shows the anime of this season that you watch at the top"
+                              Visibility="{Binding CanShowSeason, Converter={StaticResource Shown}}" />
+                    <ItemsControl ItemsSource="{Binding Statuses}" Focusable="False">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <RadioButton Style="{StaticResource Chip}" GroupName="WatchStatus" IsChecked="{Binding IsChecked, Mode=OneWay}" Click="Status_Click">
+                                    <TextBlock>
+                                        <Run Text="{Binding Status, Mode=OneWay}" />
+                                        <Run Text="{Binding Count, Mode=OneWay}" FontWeight="Normal" Foreground="{StaticResource Muted}" />
+                                    </TextBlock>
+                                </RadioButton>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </DockPanel>
             </StackPanel>
         </DataTemplate>
 
@@ -53,7 +57,7 @@
                                     Width="20" Height="20" Margin="0,0,14,0" />
                     <Button DockPanel.Dock="Right" Style="{StaticResource Button.SecondarySmall}" Content="Not now" Click="Dismiss_Click"
                             VerticalAlignment="Center" Margin="10,0,0,0" />
-                    <Button DockPanel.Dock="Right" Style="{StaticResource Button.PrimarySmall}" Content="Pick the show" Click="PickNotice_Click"
+                    <Button DockPanel.Dock="Right" Style="{StaticResource Button.PrimarySmall}" Content="{Binding Button}" Click="Notice_Click" IsEnabled="{Binding IsIdle}"
                             VerticalAlignment="Center" Margin="16,0,0,0" />
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Text="{Binding Title}" Style="{StaticResource Strong}" TextWrapping="Wrap" />

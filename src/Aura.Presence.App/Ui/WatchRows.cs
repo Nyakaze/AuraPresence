@@ -12,6 +12,8 @@ public sealed record WatchContext(IReadOnlyList<Show> Shows, MediaUpdate? Playin
     Func<Show, WatchedEpisode?, IReadOnlyList<SiteMark>> MarksOf, Func<string, string> NameOf, DateTimeOffset Now, int WatchedPercent)
 {
     public IReadOnlyList<(string Id, string Name, object? Icon)> Sites { get; init; } = [];
+
+    public bool SeasonOnTop { get; init; }
 }
 
 public abstract class WatchItem : Observable
@@ -195,13 +197,28 @@ public static class WatchRows
 
         if (filter == WatchStatus.Watching)
         {
-            var rest = shows.Where(show => show != playing).Select(show => (Show: show, context.AirOf(show)?.NextAt)).ToList();
+            var current = AnimeSeason.Of(context.Now);
+            var rest = shows.Where(show => show != playing).Select(show => (Show: show, Air: context.AirOf(show)))
+                .Select(show => (show.Show, show.Air?.NextAt, Place: PlaceOf(show.Show, show.Air))).ToList();
+            IEnumerable<Show> In(Place place) => rest.Where(show => show.Place == place).OrderBy(show => show.NextAt ?? DateTimeOffset.MaxValue)
+                .ThenByDescending(show => Touched(show.Show)).Select(show => show.Show);
             items =
             [
                 .. Group("Playing now", "", playing is null ? [] : [playing], context, playing),
-                .. Group("Still airing", "Next episode first", rest.Where(show => show.NextAt is not null).OrderBy(show => show.NextAt).Select(show => show.Show), context, null),
-                .. Group("All episodes out", "Last watched first", rest.Where(show => show.NextAt is null).Select(show => show.Show).OrderByDescending(Touched), context, null)
+                .. Group("Current season", $"{current} · Next episode first", In(Place.Season), context, null),
+                .. Group("Still airing", "Next episode first", In(Place.Airing), context, null),
+                .. Group("All episodes out", "Last watched first", In(Place.Out).OrderByDescending(Touched), context, null),
+                .. Group("Coming later", "Nothing to watch until then", In(Place.Later), context, null)
             ];
+
+            Place PlaceOf(Show show, AirInfo? air)
+            {
+                var left = ShowProgress.Of(show, air).Left;
+
+                return context.SeasonOnTop && show.IsAnime && air?.Season == current ? Place.Season
+                    : air?.IsRunning(left) == true ? Place.Airing
+                    : air?.NextAt is not null && left == 0 ? Place.Later : Place.Out;
+            }
         }
         else
         {
@@ -296,6 +313,11 @@ public static class WatchRows
         return progress.Total - progress.At is > 0 and var left ? progress.At == 0 ? Episodes(left) : $"{Episodes(left)} left" : "";
     }
 
+    public static string Coming(Show show, AirInfo air, DateTimeOffset now) =>
+        air is not { Next: { } next, NextAt: { } at } ? ""
+        : !show.IsAnime && next is { Season: { } season, Number: 1 } ? $"Season {season} {WhenText.Of(at, now)}"
+        : $"Episode {next.Number} {WhenText.Of(at, now)}";
+
     public static string Episodes(int count) => count == 1 ? "1 episode" : $"{count} episodes";
 
     public static EpisodeRef? NextToMark(Show show, ShowProgress progress, AirInfo? air) =>
@@ -316,6 +338,14 @@ public static class WatchRows
         1 => "Yesterday",
         _ => day.ToString(day.Year == now.LocalDateTime.Year ? format : $"{format}, yyyy", CultureInfo.InvariantCulture)
     };
+
+    private enum Place
+    {
+        Season,
+        Airing,
+        Out,
+        Later
+    }
 
     private static bool Matches(Show show, string query) =>
         show.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
@@ -363,7 +393,7 @@ public static class WatchRows
         }
         else
         {
-            when = air is { Next: { } coming, NextAt: { } at } ? $"Episode {coming.Number} {WhenText.Of(at, context.Now)}" : LastWatched(show, context.NameOf, context.Now);
+            when = air?.NextAt is not null ? Coming(show, air, context.Now) : LastWatched(show, context.NameOf, context.Now);
             detail = Behind(show, progress, air);
 
             if (when.Length == 0 && show.Sites.Count > 0 && context.MarksOf(show, null).FirstOrDefault(mark => !mark.Bad) is { } site)

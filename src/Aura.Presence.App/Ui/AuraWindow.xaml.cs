@@ -164,6 +164,7 @@ public partial class AuraWindow : Window
     {
         _watchlist.Update(App.Current);
         _watchlist.Open();
+        WatchlistTab.IsChecked = true;
         Navigate(_watchlist);
     }
 

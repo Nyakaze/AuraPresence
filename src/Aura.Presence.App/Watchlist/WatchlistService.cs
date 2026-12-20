@@ -3,7 +3,7 @@ using Aura.Presence.Sdk;
 
 namespace Aura.Presence.App.Watchlist;
 
-public sealed record SyncNotice(Show Show, string SiteId, int? Episode);
+public sealed record SyncNotice(Show Show, string SiteId, int? Episode, bool IsFailure);
 
 public sealed partial class WatchlistService(WatchStore store, AirDates? air = null, TimeProvider? time = null)
 {
@@ -17,6 +17,7 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
     private readonly Dictionary<string, (TitleKey Show, int? Episode, int Ids)> _counted = [];
     private readonly Dictionary<string, MediaUpdate> _playing = [];
     private readonly HashSet<string> _unread = [];
+    private readonly HashSet<(string SiteId, TitleKey Show)> _quietStatuses = [];
     private readonly Dictionary<string, List<SiteEntry>> _keptWhileReading = [];
     private ImmutableDictionary<string, IWatchSite> _sites = ImmutableDictionary<string, IWatchSite>.Empty;
     private IReadOnlyList<Show>? _shows;
@@ -39,8 +40,8 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
 
     public IReadOnlyList<SyncNotice> Notices =>
         [.. Shows.SelectMany(show => _sites.Keys
-            .Where(siteId => IsMissing(show, siteId) && !show.Keys.Any(key => store.IsDismissed(key, siteId)))
-            .Select(siteId => new SyncNotice(show, siteId, show.History.First(episode => episode.Sites.ContainsKey(siteId)).Episode)))];
+            .Where(siteId => NeedsAttention(show, siteId) && !IsQuiet(show, siteId))
+            .Select(siteId => new SyncNotice(show, siteId, HasUnsentStatus(show, siteId) ? null : LastSeen(show, siteId)?.Episode, !IsMissing(show, siteId))))];
 
     public MediaUpdate? Playing
     {
@@ -82,7 +83,7 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
 
     public string? Trouble(Show show, string siteId) =>
         IsMissing(show, siteId) ? "No match found for this show"
-        : HasUnsentStatus(show, siteId) || (LastOutcome(show, siteId) == SyncOutcome.Failed && !(show.Sites.GetValueOrDefault(siteId)?.Progress >= show.Progress))
+        : HasUnsentStatus(show, siteId) || HasFailed(show, siteId)
             ? "The last change didn’t arrive" : null;
 
     public bool Expects(Show show, string siteId) =>
@@ -95,8 +96,16 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
 
     public void Dismiss(SyncNotice notice)
     {
+        var name = notice.IsFailure && LastSeen(notice.Show, notice.SiteId) is { } failed ? FailureName(notice.SiteId, failed) : notice.SiteId;
+
         foreach (var key in notice.Show.Keys)
-            store.Dismiss(key, notice.SiteId);
+        {
+            if (!notice.IsFailure || HasFailed(notice.Show, notice.SiteId))
+                store.Dismiss(key, name);
+
+            lock (_gate)
+                _quietStatuses.Add((notice.SiteId, key));
+        }
 
         Changed?.Invoke();
     }
@@ -273,7 +282,7 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
     }
 
     private bool IsMissing(Show show, string siteId) =>
-        _sites.TryGetValue(siteId, out var site) && site.AnimeOnly && !show.Sites.ContainsKey(siteId) &&
+        _sites.ContainsKey(siteId) && !show.Sites.ContainsKey(siteId) &&
         LastOutcome(show, siteId) == SyncOutcome.NoMatch &&
         Expects(show, siteId) &&
         !show.Keys.Any(key => store.Pick(key, siteId) is not null);
@@ -284,8 +293,34 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
             return UnsentStatus(show, siteId) is { } status && show.Sites.GetValueOrDefault(siteId)?.Status != status;
     }
 
-    private static SyncOutcome? LastOutcome(Show show, string siteId) =>
-        show.History.FirstOrDefault(episode => episode.Sites.ContainsKey(siteId))?.Sites[siteId];
+    private bool HasFailed(Show show, string siteId) =>
+        LastSeen(show, siteId) is { } last && !HasReached(show, siteId, last) &&
+        (last.Sites[siteId] == SyncOutcome.Failed || (last.Sites[siteId] == SyncOutcome.NoMatch && show.Sites.ContainsKey(siteId) && _sites.GetValueOrDefault(siteId)?.AnimeOnly == false));
+
+    private bool IsQuiet(Show show, string siteId) =>
+        IsMissing(show, siteId) ? show.Keys.Any(key => store.IsDismissed(key, siteId))
+        : HasUnsentStatus(show, siteId) ? show.Keys.Any(key => _quietStatuses.Contains((siteId, key)))
+        : LastSeen(show, siteId) is { } failed && show.Keys.Any(key => store.IsDismissed(key, FailureName(siteId, failed)));
+
+    private static string FailureName(string siteId, WatchedEpisode failed) => $"{siteId}@{failed.At.UtcTicks}";
+
+    private static bool HasReached(Show show, string siteId, WatchedEpisode episode)
+    {
+        if (show.Sites.GetValueOrDefault(siteId) is not { } entry)
+            return false;
+
+        if (show.Kind == MediaKind.Movie)
+            return entry.Status == WatchStatus.Completed;
+
+        var place = (episode.Season ?? 1, episode.Episode ?? 0);
+
+        return show.IsAnime ? entry.Progress >= episode.Episode
+            : entry.Next is { } next ? Place(next).CompareTo(place) > 0 : entry.LastWatched is { } last && Place(last).CompareTo(place) >= 0;
+    }
+
+    private static WatchedEpisode? LastSeen(Show show, string siteId) => show.History.FirstOrDefault(episode => episode.Sites.ContainsKey(siteId));
+
+    private static SyncOutcome? LastOutcome(Show show, string siteId) => LastSeen(show, siteId)?.Sites[siteId];
 
     private string? PickFor(string pluginId, NowPlaying media)
     {

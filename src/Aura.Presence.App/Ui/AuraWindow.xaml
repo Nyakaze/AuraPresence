@@ -774,6 +774,8 @@
                     <StackPanel Orientation="Horizontal">
                         <ContentControl Style="{StaticResource Glyph}" Content="{StaticResource G.List}" />
                         <TextBlock Text="Watchlist" Margin="8,0,8,0" />
+                        <Ellipse Width="8" Height="8" Fill="{StaticResource Warn}" VerticalAlignment="Center" ToolTip="{Binding WatchProblem}"
+                                 AutomationProperties.Name="{Binding WatchProblem}" Visibility="{Binding WatchProblem, Converter={StaticResource Shown}}" />
                     </StackPanel>
                 </RadioButton>
                 <RadioButton x:Name="MarketTab" DockPanel.Dock="Left" Style="{StaticResource Tab}" GroupName="Tabs"

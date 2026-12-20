@@ -6,7 +6,24 @@ using Aura.Presence.Services.Cinemeta;
 
 namespace Aura.Presence.App.Watchlist;
 
-public sealed record AirInfo(int? Total, int Aired, EpisodeRef? Next, DateTimeOffset? NextAt, IReadOnlyList<CinemetaEpisode> Episodes, DateTimeOffset At);
+public sealed record AnimeSeason(string Name, int Year)
+{
+    private static readonly string[] Names = ["WINTER", "SPRING", "SUMMER", "FALL"];
+
+    public static AnimeSeason Of(DateTimeOffset at) => new(Names[(at.LocalDateTime.Month - 1) / 3], at.LocalDateTime.Year);
+
+    public override string ToString() => $"{Name[0]}{Name[1..].ToLowerInvariant()} {Year}";
+}
+
+public sealed record AirInfo(int? Total, int Aired, EpisodeRef? Next, DateTimeOffset? NextAt, IReadOnlyList<CinemetaEpisode> Episodes, DateTimeOffset At,
+    AnimeSeason? Season = null)
+{
+    private static readonly TimeSpan Soon = TimeSpan.FromDays(7);
+
+    public bool HasStarted => Episodes.Count > 0 ? Episodes.Any(episode => episode.Season == Next?.Season && episode.AirsAt <= At) : Aired > 0;
+
+    public bool IsRunning(int left) => NextAt is { } next && (HasStarted || (left == 0 && next - At <= Soon));
+}
 
 public sealed record ShowProgress(int? Season, int At, int? Total, int Aired, int Left, EpisodeRef? NextToWatch)
 {
@@ -74,7 +91,8 @@ public sealed class AirDates(AniListClient aniList, CinemetaClient cinemeta, Tim
         var airs = anime.NextAt > now;
         var aired = anime.NextEpisode is { } next ? airs ? next - 1 : next : anime.Status == "FINISHED" ? anime.Episodes ?? 0 : 0;
 
-        return new AirInfo(anime.Episodes, aired, airs ? new EpisodeRef(null, anime.NextEpisode!.Value) : null, airs ? anime.NextAt : null, [], now);
+        return new AirInfo(anime.Episodes, aired, airs ? new EpisodeRef(null, anime.NextEpisode!.Value) : null, airs ? anime.NextAt : null, [], now,
+            anime is { Season: { } season, SeasonYear: { } year } ? new AnimeSeason(season, year) : null);
     }
 
     public async Task LoadAsync(IReadOnlyCollection<Show> shows, CancellationToken cancellationToken)
@@ -129,6 +147,8 @@ public sealed class AirDates(AniListClient aniList, CinemetaClient cinemeta, Tim
 
 public static class WhenText
 {
+    private const int DaysWithoutYear = 60;
+
     public static string Of(DateTimeOffset at, DateTimeOffset now)
     {
         var day = at.LocalDateTime.Date;
@@ -138,7 +158,7 @@ public static class WhenText
             0 => "today",
             1 => "tomorrow",
             > 1 and < 7 => $"on {day.ToString("dddd", CultureInfo.InvariantCulture)}",
-            _ => $"on {day.ToString("MMMM d", CultureInfo.InvariantCulture)}"
+            var days => $"on {day.ToString(days > DaysWithoutYear && day.Year != now.LocalDateTime.Year ? "MMM d, yyyy" : "MMMM d", CultureInfo.InvariantCulture)}"
         };
     }
 }

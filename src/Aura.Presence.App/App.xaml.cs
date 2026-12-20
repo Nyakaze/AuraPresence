@@ -27,6 +27,7 @@ public partial class App : Application
     private const string HiddenGamesNote = "Games that Discord shows by itself also need Equicord: turn on IgnoreActivities and its " +
                                            "option to ignore Competing. Without it, people see \"Competing in\" and the game's name.";
     private const string AutoUpdateSetting = "autoUpdate";
+    private const string SeasonOnTopSetting = "seasonOnTop";
 
     private readonly AppLog _log = AppLog.For("App");
     private Mutex? _instance;
@@ -86,6 +87,12 @@ public partial class App : Application
         _window.Activate();
     }
 
+    private void OpenWatchlist()
+    {
+        OpenWindow();
+        _window!.OpenWatchlist();
+    }
+
     public void TogglePin(string sourceId)
     {
         Arbiter.Pin(Arbiter.PinnedSourceId == sourceId ? null : sourceId);
@@ -134,6 +141,18 @@ public partial class App : Application
     public DateTime? CheckedForUpdatesAt { get; private set; }
 
     public bool AutoUpdate => _settings.Get(AutoUpdateSetting, true);
+
+    public string? WatchProblem { get; private set; }
+
+    public bool SeasonOnTop
+    {
+        get => _settings.Get(SeasonOnTopSetting, false);
+        set
+        {
+            if (value != SeasonOnTop)
+                _settings.Set(SeasonOnTopSetting, value);
+        }
+    }
 
     public async Task CheckForUpdatesAsync()
     {
@@ -500,11 +519,21 @@ public partial class App : Application
     private void Refresh()
     {
         var shown = Arbiter.Shown;
-        var problem = !Output.Status.Healthy ||
+        WatchProblem = WatchProblemNow();
+        var problem = WatchProblem is not null || !Output.Status.Healthy ||
                       Host.Plugins.Any(plugin => plugin.Enabled && plugin.Context.Health is PluginHealth.Degraded or PluginHealth.Failed);
 
         _tray?.Update(shown.Count > 0, problem, Tooltip(shown));
         _window?.Refresh();
+    }
+
+    private string? WatchProblemNow()
+    {
+        var failed = Watchlist.Notices.Select(notice => notice.Show.Key).Distinct().Count();
+
+        return failed > 0 ? $"{(failed == 1 ? "1 show" : $"{failed} shows")} didn’t sync"
+            : Host.Plugins.FirstOrDefault(plugin => plugin.Enabled && plugin.Manifest?.Category == WatchlistPage.TrackingCategory &&
+                                                    plugin.Context.Health is PluginHealth.Degraded or PluginHealth.Failed) is { } silent ? $"{silent.Plugin.DisplayName} needs you" : null;
     }
 
     private string Showing(IReadOnlyList<ActivityClaim> shown) =>
@@ -512,7 +541,7 @@ public partial class App : Application
 
     private string Tooltip(IReadOnlyList<ActivityClaim> shown)
     {
-        var text = $"{(AppUpdater.IsDevBuild ? "Aura (dev build)" : "Aura")} · {Showing(shown)}";
+        var text = $"{(AppUpdater.IsDevBuild ? "Aura (dev build)" : "Aura")} · {(WatchProblem is null ? "" : $"{WatchProblem}\n")}{Showing(shown)}";
 
         return text.Length <= TooltipLimit ? text : text[..(TooltipLimit - 1)] + "…";
     }
@@ -534,6 +563,9 @@ public partial class App : Application
             var name = NameOf(claim.SourceId);
             menu.Items.Add(Item(Arbiter.PinnedSourceId == claim.SourceId ? $"Unpin {name}" : $"Pin {name}", () => TogglePin(claim.SourceId)));
         }
+
+        if (WatchProblem is { } problem)
+            menu.Items.Add(Item($"{problem}…", OpenWatchlist));
 
         menu.Items.Add(Item("Open Aura", OpenWindow, FontWeights.SemiBold));
 

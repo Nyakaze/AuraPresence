@@ -287,7 +287,8 @@ public sealed class ShowPage : ListPage
         var (aired, watched) = WatchRows.Filled(progress);
         var season = WatchRows.SeasonOf(Show, progress.Season);
         var state = air is null ? null
-            : air is { Next: { } coming, NextAt: { } at } ? $"Still airing, episode {coming.Number} {WhenText.Of(at, now)}"
+            : air.NextAt is not null ? air.IsRunning(progress.Left) ? $"Still airing, {LowerFirst(WatchRows.Coming(Show, air, now))}"
+                : air.Next?.Season is { } starting && starting == progress.Season ? $"Starts {WhenText.Of(air.NextAt.Value, now)}" : WatchRows.Coming(Show, air, now)
             : air.Aired > 0 && air.Aired >= air.Total ? "All episodes out" : null;
         var count = progress.At == 0 ? "Not started" : $"Episode {progress.At}{(progress.Total is { } total ? $" of {total}" : "")} watched";
         var behind = WatchRows.Behind(Show, progress, air);
@@ -296,6 +297,8 @@ public sealed class ShowPage : ListPage
                 behind.Length == 0 ? count : $"{count} · {behind}", aired, watched, Show.Kind != MediaKind.Movie, next is null ? null : $"Mark episode {next.Number} watched"),
             next, _service.Sites.Keys.Any(siteId => _service.Fits(Show, siteId)));
     }
+
+    private static string LowerFirst(string text) => char.ToLowerInvariant(text[0]) + text[1..];
 
     private IEnumerable<WatchItem> EpisodesOf(WatchContext context, AirInfo? air, ShowProgress progress)
     {
