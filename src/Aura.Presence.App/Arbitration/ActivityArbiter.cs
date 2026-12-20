@@ -22,6 +22,8 @@ public sealed class ActivityArbiter(Func<ActivityKind, int>? slotOf = null)
 
     public event Action<IReadOnlyList<ActivityClaim>>? ShownChanged;
 
+    public event Action<string, PresenceActivity?>? CardChanged;
+
     public IReadOnlyList<ActivityClaim> Shown
     {
         get
@@ -69,11 +71,13 @@ public sealed class ActivityArbiter(Func<ActivityKind, int>? slotOf = null)
     public void Submit(string sourceId, int priority, PresenceActivity activity)
     {
         UpdateAndNotify(() => _claims[sourceId] = new ActivityClaim(sourceId, priority, activity, DateTimeOffset.UtcNow));
+        CardChanged?.Invoke(sourceId, activity);
     }
 
     public void Withdraw(string sourceId)
     {
         UpdateAndNotify(() => _claims.Remove(sourceId));
+        CardChanged?.Invoke(sourceId, null);
     }
 
     public void Pin(string? sourceId)

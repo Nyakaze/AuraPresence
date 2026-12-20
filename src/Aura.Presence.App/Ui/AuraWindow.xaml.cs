@@ -30,6 +30,8 @@ public partial class AuraWindow : Window
             foreach (var now in _model.Now)
                 now.Tick();
 
+            _model.UpdateRecap(App.Current);
+
             if (Page.Content is WatchlistPage)
                 _watchlist.Tick(App.Current);
         };
@@ -225,6 +227,29 @@ public partial class AuraWindow : Window
     private void Repos_Click(object sender, RoutedEventArgs e) => Navigate(_repos);
 
     private async void UpdateAura_Click(object sender, RoutedEventArgs e) => await App.Current.UpdateAuraAsync();
+
+    private void Recap_Click(object sender, RoutedEventArgs e) => App.Current.SetRecap(!App.Current.Recap.Enabled);
+
+    private void RecapOff_Click(object sender, RoutedEventArgs e) => App.Current.SetRecap(false);
+
+    private void RecapNote_Click(object sender, RoutedEventArgs e) => App.Current.CloseRecapNote();
+
+    private void RecapDelete_Click(object sender, RoutedEventArgs e) => AskRecapDelete(true);
+
+    private void RecapKeep_Click(object sender, RoutedEventArgs e) => AskRecapDelete(false);
+
+    private void AskRecapDelete(bool asks)
+    {
+        _model.AsksRecapDelete = asks;
+        _model.UpdateRecap(App.Current);
+    }
+
+    private void RecapDeleteNow_Click(object sender, RoutedEventArgs e)
+    {
+        App.Current.Recap.Delete();
+        AskRecapDelete(false);
+        ShowNote("Deleted what was saved for the Recap.");
+    }
 
     private void BrowseMarket_Click(object sender, RoutedEventArgs e)
     {

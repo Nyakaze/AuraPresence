@@ -12,10 +12,12 @@ internal static class Native
     public const int NifMessage = 0x1;
     public const int NifIcon = 0x2;
     public const int NifTip = 0x4;
+    public const int NifInfo = 0x10;
     public const int NifShowTip = 0x80;
     public const int NotifyIconVersion4 = 4;
     public const int NinSelect = 0x400;
     public const int NinKeySelect = 0x401;
+    public const int NinBalloonUserClick = 0x405;
     public const int WmContextMenu = 0x7B;
     public const int WmApp = 0x8000;
     public const int SmCxSmallIcon = 49;

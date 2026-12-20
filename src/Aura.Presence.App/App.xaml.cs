@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using Aura.Presence.App.Arbitration;
 using Aura.Presence.App.Output;
 using Aura.Presence.App.Plugins;
+using Aura.Presence.App.Recap;
 using Aura.Presence.App.Tray;
 using Aura.Presence.App.Ui;
 using Aura.Presence.App.Watchlist;
@@ -29,6 +30,9 @@ public partial class App : Application
     private const string AutoUpdateSetting = "autoUpdate";
     private const string SeasonOnTopSetting = "seasonOnTop";
     private const string WatchViewSetting = "watchView";
+    private const string SaveRecapSetting = "saveRecap";
+    private const string RecapNotifiedSetting = "recapNotified";
+    private const string RecapNoteSeenSetting = "recapNoteSeen";
 
     private readonly AppLog _log = AppLog.For("App");
     private Mutex? _instance;
@@ -54,6 +58,10 @@ public partial class App : Application
     public PluginHost Host { get; private set; } = null!;
 
     public WatchlistService Watchlist { get; private set; } = null!;
+
+    public RecapRecorder Recap { get; private set; } = null!;
+
+    public bool ShowsRecapNote => !_settings.Get(RecapNoteSeenSetting, false);
 
     public Marketplace Market { get; private set; } = null!;
 
@@ -308,6 +316,9 @@ public partial class App : Application
         Watchlist = new WatchlistService(new WatchStore(AppPaths.DataRoot), new AirDates(new AniListClient(), new CinemetaClient()));
         Host = new PluginHost(Arbiter, _settings, Watchlist);
         Market = new Marketplace(_settings);
+        Recap = new RecapRecorder(new RecapStore(Path.Combine(AppPaths.DataRoot, "recap"))) { Enabled = _settings.Get(SaveRecapSetting, true) };
+        Host.SubscribeMedia(Recap.SeeAsync);
+        Arbiter.CardChanged += (sourceId, card) => Recap.Card(sourceId, NameOf(sourceId), card);
 
         _openSignal = new EventWaitHandle(false, EventResetMode.AutoReset, OpenSignalName);
         _openWait = ThreadPool.RegisterWaitForSingleObject(_openSignal, (_, _) => Dispatcher.InvokeAsync(OpenWindow),
@@ -335,6 +346,8 @@ public partial class App : Application
         Host.Changed += UpdateGameRules;
         BrowserBridge.Shared.Changed += QueueRefresh;
 
+        NotifyAboutRecap();
+        _ = Task.Run(Recap.Start);
         _ = StartPluginsAsync();
         _ = Task.Run(() => AppUpdater.RemoveOldFiles(AppContext.BaseDirectory));
 
@@ -342,8 +355,15 @@ public partial class App : Application
             OpenWindow();
     }
 
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        Recap?.Save();
+        base.OnSessionEnding(e);
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
+        Recap?.Dispose();
         _openWait?.Unregister(null);
         _openSignal?.Dispose();
         _tray?.Dispose();
@@ -380,9 +400,18 @@ public partial class App : Application
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException)
         {
             _log.Warn($"Could not load the games Discord detects: {exception.Message}");
+
+            if (_discordGames.Detectable is null)
+                _ = RetryGamesAsync();
         }
 
         Dispatcher.Invoke(FindGames);
+    }
+
+    private async Task RetryGamesAsync()
+    {
+        await Task.Delay(TimeSpan.FromMinutes(5));
+        await LoadGamesAsync();
     }
 
     private void FindGames()
@@ -458,10 +487,11 @@ public partial class App : Application
 
         var plugin = PluginOf(name);
         WatchGame(processId, plugin);
+        Recap.Front(processId, plugin?.Id);
 
         if (plugin is not null)
             Arbiter.Foreground(plugin.Id);
-        else if (_games.ContainsKey(processId))
+        else if (_games.GetValueOrDefault(processId) is { Hidden: false })
             Arbiter.OtherGameInFront(processId);
     }
 
@@ -469,37 +499,53 @@ public partial class App : Application
         Host.Plugins.FirstOrDefault(plugin => plugin.Manifest?.Processes.Contains(processName, StringComparer.OrdinalIgnoreCase) == true);
 
     private void HideGames() =>
-        Output.HideGames([.. _games.Values.Where(game => _hiddenGames.Contains(game.Label)).Select(game => game.Name).Distinct()], Arbiter.Watching);
+        Output.HideGames([.. ShownGames.Where(game => _hiddenGames.Contains(game.Label)).Select(game => game.Name).Distinct()], Arbiter.Watching);
 
     private void WatchGame(int processId, LoadedPlugin? plugin)
     {
-        if (_games.ContainsKey(processId) || ImagePath(processId) is not { } path ||
-            _discordGames.Find(path, plugin?.Plugin.DisplayName) is not { } game)
+        var known = _games.GetValueOrDefault(processId);
+
+        if (known is { Hidden: false } || ImagePath(processId) is not { } path ||
+            _discordGames.Recognise(path, plugin?.Plugin.DisplayName) is not { } game || known is not null && game.Hidden ||
+            known is null && !WatchExit(processId, game.Name))
             return;
 
+        _games[processId] = new RunningGame(game.Name, plugin?.Plugin.DisplayName ?? game.Name, game.Hidden);
+        Recap.GameStarted(processId, game.Name, game.Hidden, plugin?.Id);
+
+        if (game.Hidden)
+            return;
+
+        HideGames();
+        _log.Info($"{game.Name} is running{(plugin is null ? " and has no plugin" : "")}.");
+    }
+
+    private bool WatchExit(int processId, string game)
+    {
         var exit = new ProcessExit(Native.OpenProcess(Native.Synchronize, false, processId));
 
         if (exit.SafeWaitHandle.IsInvalid)
         {
             exit.Dispose();
-            return;
+            return false;
         }
 
-        _games[processId] = new RunningGame(game, plugin?.Plugin.DisplayName ?? game);
         ThreadPool.RegisterWaitForSingleObject(exit, (_, _) => Dispatcher.InvokeAsync(() =>
         {
             exit.Dispose();
             _games.Remove(processId);
+            Recap.GameClosed(processId);
             Arbiter.OtherGameClosed(processId);
             HideGames();
             _log.Info($"{game} closed.");
         }), null, Timeout.Infinite, true);
 
-        HideGames();
-        _log.Info($"{game} is running{(plugin is null ? " and has no plugin" : "")}.");
+        return true;
     }
 
-    private sealed record RunningGame(string Name, string Label);
+    private IEnumerable<RunningGame> ShownGames => _games.Values.Where(game => !game.Hidden);
+
+    private sealed record RunningGame(string Name, string Label, bool Hidden);
 
     private static string? ImagePath(int processId)
     {
@@ -609,7 +655,7 @@ public partial class App : Application
     private MenuItem HiddenGamesMenu()
     {
         var menu = new MenuItem { Header = "Hide while watching" };
-        var games = _games.Values.Select(game => game.Label)
+        var games = ShownGames.Select(game => game.Label)
             .Concat(Host.Plugins.Where(plugin => plugin.Manifest?.Processes.Count > 0).Select(plugin => plugin.Plugin.DisplayName))
             .Concat(_hiddenGames)
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -630,6 +676,29 @@ public partial class App : Application
         menu.Items.Add(new MenuItem { Header = new TextBlock { Text = HiddenGamesNote, Style = (Style)FindResource("Menu.Note") }, Style = (Style)FindResource("Menu.Status") });
 
         return menu;
+    }
+
+    public void SetRecap(bool on)
+    {
+        Recap.Enabled = on;
+        _settings.Set(SaveRecapSetting, on);
+        _log.Info($"Save for the Recap: {(on ? "on" : "off")}.");
+        CloseRecapNote();
+    }
+
+    public void CloseRecapNote()
+    {
+        _settings.Set(RecapNoteSeenSetting, true);
+        QueueRefresh();
+    }
+
+    private void NotifyAboutRecap()
+    {
+        if (_settings.Get(RecapNotifiedSetting, false))
+            return;
+
+        _settings.Set(RecapNotifiedSetting, true);
+        _tray?.Notify("Aura saves what you play and watch", "It's for your Recap and stays on this PC. Click to open Aura, where you can turn it off.");
     }
 
     private void ToggleOneAtATime()
@@ -695,6 +764,7 @@ public partial class App : Application
         }
 
         await Host.DisposeAsync();
+        Recap.Dispose();
         await Output.DisposeAsync();
         _log.Info(restart ? "Aura is restarting." : "Aura stopped.");
 

@@ -10,6 +10,7 @@ using System.Windows.Media.Imaging;
 using Aura.Presence.App.Arbitration;
 using Aura.Presence.App.Output;
 using Aura.Presence.App.Plugins;
+using Aura.Presence.App.Recap;
 using Aura.Presence.Sdk;
 
 namespace Aura.Presence.App.Ui;
@@ -51,6 +52,27 @@ public static class PresenceText
     public static string Short(PresenceActivity activity) => activity.Details ?? activity.State ?? "an activity";
 
     public static string Showing(ActivityClaim claim, string sourceName) => $"Showing {sourceName} · {Short(claim.Activity)}";
+
+    public static string Recap(RecapTotals totals, int year)
+    {
+        if (totals.Since is not { } since)
+            return "Nothing saved yet.";
+
+        var parts = new List<string>();
+
+        if (totals.Games > 0)
+            parts.Add($"{Time(totals.Playing)} in {Amount(totals.Games, "game")}");
+
+        if (totals.Watching > TimeSpan.Zero)
+            parts.Add($"{Time(totals.Watching)} of shows and movies");
+
+        return $"Since {since.ToString(since.Year == year ? "MMMM d" : "MMMM d, yyyy", CultureInfo.InvariantCulture)}: {string.Join(", ", parts)}.";
+    }
+
+    private static string Time(TimeSpan time) =>
+        time.TotalMinutes < 1 ? "less than a minute" : time.TotalHours < 1 ? Amount((int)time.TotalMinutes, "minute") : Amount((int)time.TotalHours, "hour");
+
+    private static string Amount(int count, string thing) => $"{count} {thing}{(count == 1 ? "" : "s")}";
 
     public static string Discord(OutputStatus status)
     {
@@ -400,6 +422,11 @@ public sealed class MainModel : Observable
     private string _browserList = "";
     private string _orderHint = "";
     private string? _watchProblem;
+    private bool _recapOn;
+    private bool _showsRecapNote;
+    private bool _asksRecapDelete;
+    private bool _canDeleteRecap;
+    private string _recapText = "";
 
     public ObservableCollection<PluginItem> Sources { get; } = [];
 
@@ -499,8 +526,48 @@ public sealed class MainModel : Observable
         private set => Set(ref _watchProblem, value);
     }
 
+    public bool RecapOn
+    {
+        get => _recapOn;
+        private set => Set(ref _recapOn, value);
+    }
+
+    public bool ShowsRecapNote
+    {
+        get => _showsRecapNote;
+        private set => Set(ref _showsRecapNote, value);
+    }
+
+    public bool AsksRecapDelete
+    {
+        get => _asksRecapDelete;
+        set => Set(ref _asksRecapDelete, value);
+    }
+
+    public bool CanDeleteRecap
+    {
+        get => _canDeleteRecap;
+        private set => Set(ref _canDeleteRecap, value);
+    }
+
+    public string RecapText
+    {
+        get => _recapText;
+        private set => Set(ref _recapText, value);
+    }
+
+    public void UpdateRecap(App app)
+    {
+        var totals = app.Recap.Totals;
+        RecapOn = app.Recap.Enabled;
+        ShowsRecapNote = app.ShowsRecapNote;
+        CanDeleteRecap = totals.Since is not null && !AsksRecapDelete;
+        RecapText = PresenceText.Recap(totals, DateTime.Now.Year);
+    }
+
     public void Update(App app)
     {
+        UpdateRecap(app);
         var plugins = app.Host.Plugins;
         var ranked = app.Arbiter.Ranked();
 

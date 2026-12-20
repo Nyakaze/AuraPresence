@@ -150,7 +150,8 @@ Check(detectableGames.Find(@"C:\Classic\classic.exe") == "Classic" && detectable
 var discordStorage = Directory.CreateTempSubdirectory("aura-discord-checks-").FullName;
 WriteLocalStorage(discordStorage, "https://discord.com", "RunningGameStore", """
     {"enableDetection": {"d:/games/shooter/binaries/win64/shooter-win64-shipping.exe:Shooter": false, "c:/off/game.exe:Muted": false},
-     "gameOverrides": {"c:/mods/javaw.exe:Blocks": {"exePath": "c:/mods/javaw.exe", "name": "Blocks", "add": true, "hidden": false}}}
+     "gameOverrides": {"c:/mods/javaw.exe:Blocks": {"exePath": "c:/mods/javaw.exe", "name": "Blocks", "add": true, "hidden": false},
+                       "c:/mods/private.exe:Private": {"exePath": "c:/mods/private.exe", "name": "Private", "add": true, "hidden": true}}}
     """);
 var discordGames = new DiscordGames(discordStorage) { Detectable = detectableGames };
 discordGames.Refresh();
@@ -161,6 +162,9 @@ Check(new DiscordGames(discordStorage).Find(@"C:\Java\bin\javaw.exe", "Blocky") 
 Check(discordGames.Find(@"C:\Java\bin\javaw.exe", "Blocky") == "Blocky", "a game Discord knows by its arguments counts under its plugin's name");
 Check(discordGames.Find(@"C:\Off\game.exe", "Muted") is null, "a plugin's game with detection off doesn't count");
 Check(discordGames.Find(@"C:\Classic\classic.exe", "Something else") == "Classic", "Discord's own name beats the plugin's");
+Check(discordGames.Find(@"C:\Mods\private.exe") is null && discordGames.Recognise(@"C:\Mods\private.exe") is { Name: "Private", Hidden: true }, "a game added and hidden in Discord is known as hidden");
+Check(discordGames.Recognise(@"C:\Off\game.exe", "Muted") is { Name: "Muted", Hidden: true }, "a game with detection off is known as hidden");
+Check(discordGames.Recognise(@"C:\Classic\classic.exe") is { Hidden: false }, "a shown game isn't hidden");
 Directory.Delete(discordStorage, recursive: true);
 
 var party = ActivityMapper.ToRichPresence(new PresenceActivity { State = "In a match", Party = new PresenceParty(3, 12) }).Party;

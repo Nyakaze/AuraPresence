@@ -41,6 +41,7 @@ jobs:
           dotnet run MarketChecks.cs
           dotnet run BrowserChecks.cs
           dotnet run WatchlistChecks.cs
+          dotnet run RecapChecks.cs
           node ExtensionChecks.mjs
 
       - name: Publish

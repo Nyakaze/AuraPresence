@@ -53,6 +53,8 @@ public sealed class PluginHost : IAsyncDisposable
 
     public event Action? Changed;
 
+    public IDisposable SubscribeMedia(Func<MediaUpdate, ValueTask> handler) => _mediaBus.Subscribe(handler);
+
     public IReadOnlyList<LoadedPlugin> Plugins => _plugins;
 
     public Task StartAsync(IEnumerable<IPresencePlugin> plugins) => AddAsync(plugins);

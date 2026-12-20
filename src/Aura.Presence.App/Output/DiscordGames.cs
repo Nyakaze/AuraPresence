@@ -5,6 +5,8 @@ using Crovus.RichPresence;
 
 namespace Aura.Presence.App.Output;
 
+public sealed record DiscordGame(string Name, bool Hidden);
+
 public sealed class DiscordGames(string discordStorage)
 {
     private const string Origin = "https://discord.com";
@@ -20,16 +22,17 @@ public sealed class DiscordGames(string discordStorage)
 
     public DetectableGames? Detectable { get; set; }
 
-    public string? Find(string processPath, string? pluginName = null)
+    public string? Find(string processPath, string? pluginName = null) =>
+        Recognise(processPath, pluginName) is { Hidden: false } game ? game.Name : null;
+
+    public DiscordGame? Recognise(string processPath, string? pluginName = null)
     {
         var path = processPath.Replace('\\', '/').ToLowerInvariant();
 
         if ((Detectable?.Find(processPath) ?? _added.GetValueOrDefault(path) ?? (Detectable is null ? null : pluginName)) is not { } game)
             return null;
 
-        var off = ReadSettings();
-
-        return off.Contains($"{path}:{game}") ? null : game;
+        return new DiscordGame(game, ReadSettings().Contains($"{path}:{game}"));
     }
 
     public void Refresh() => ReadSettings();
@@ -58,7 +61,8 @@ public sealed class DiscordGames(string discordStorage)
                 {
                     if (Flag(game.Value, "hidden"))
                         off.Add(game.Name);
-                    else if (Flag(game.Value, "add") && Text(game.Value, "exePath") is { } exePath && Text(game.Value, "name") is { } name)
+
+                    if (Flag(game.Value, "add") && Text(game.Value, "exePath") is { } exePath && Text(game.Value, "name") is { } name)
                         added[exePath] = name;
                 }
             }
