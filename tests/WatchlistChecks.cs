@@ -14,6 +14,7 @@ await HostTellsTheWatchlist();
 TitlesCompare();
 HistorySurvives();
 await PlaybackCounts();
+ListsBecomeShows();
 Directory.Delete(Folders.Root, recursive: true);
 Console.WriteLine("All watchlist checks passed.");
 
@@ -123,6 +124,91 @@ static async Task PlaybackCounts()
     Check(site.PickFor(media) is null, "no pick, no answer");
     store.SetPick(TitleKey.Of("Sword", 2), "check-site", "42");
     Check(site.PickFor(media) == "42" && site.PickFor(media with { Season = 1 }) is null, "a plugin gets the picked match for its season");
+}
+
+static void ListsBecomeShows()
+{
+    var now = new DateTimeOffset(2026, 12, 20, 15, 0, 0, TimeSpan.Zero);
+    SiteEntry Anime(string id, string title, int progress, params (string, string)[] ids) =>
+        Entry(id, title, progress) with { IsAnime = true, Ids = ids.ToDictionary(), ChangedAt = now };
+    IReadOnlyList<Show> Merge(Dictionary<string, SiteEntry[]> lists, IReadOnlyList<WatchedEpisode>? history = null, Func<TitleKey, string, string?>? pick = null) =>
+        ShowMerger.Merge(lists.ToDictionary(list => list.Key, list => new SiteList(now, list.Value)), history ?? [], pick ?? ((_, _) => null));
+
+    var merged = Merge(new()
+    {
+        ["a"] = [Anime("1", "Sousou no Frieren", 9, ("anilist", "1"), ("mal", "11"))],
+        ["b"] = [Anime("11", "Frieren", 7, ("mal", "11")) with { Status = WatchStatus.Paused, ChangedAt = now.AddDays(1) }],
+        ["c"] = [Anime("5", "Frieren: Beyond", 8, ("simkl", "5"), ("anilist", "1"))]
+    });
+    Check(merged.Count == 1 && merged[0].Sites.Count == 3, "three sites with shared ids are one show");
+    Check(merged[0].Progress == 9 && merged[0].Status == WatchStatus.Paused, "highest progress, newest status");
+    Check(merged.Single().Sites["b"].Progress == 7, "each site keeps its own state");
+
+    merged = Merge(new()
+    {
+        ["a"] = [Anime("1", "Sword", 12, ("anilist", "1"), ("imdb", "tt1"))],
+        ["c"] = [Anime("6", "Sword Season 2", 3, ("simkl", "6"), ("anilist", "2"), ("imdb", "tt1"))]
+    });
+    Check(merged.Count == 2, "two seasons with the same IMDb id stay two shows");
+
+    merged = Merge(new()
+    {
+        ["a"] = [Anime("1", "Tensei Shitara Ken Deshita 2nd Season", 3, ("anilist", "1")) with { OtherTitles = ["Sword Season 2"] }],
+        ["b"] = [Anime("11", "Sword 2nd Season", 2, ("mal", "11"))]
+    });
+    Check(merged.Count == 1, "two sites without shared ids join by title and season");
+
+    merged = Merge(new()
+    {
+        ["a"] = [Anime("1", "Sword", 3, ("anilist", "1"))],
+        ["b"] = [Anime("11", "Sword", 2, ("mal", "11")), Anime("12", "Sword", 0, ("mal", "12"))]
+    });
+    Check(merged.Count == 3, "two candidates on one site join nothing");
+
+    merged = Merge(new()
+    {
+        ["a"] = [Anime("1", "Sword", 3, ("anilist", "1"), ("mal", "99"))],
+        ["b"] = [Anime("11", "Sword", 2, ("mal", "11"))]
+    });
+    Check(merged.Count == 2, "the same title with different ids stays apart");
+
+    merged = Merge(new()
+    {
+        ["b"] = [Anime("11", "Sword", 2, ("mal", "11"))],
+        ["a"] = [Anime("1", "Blade", 3, ("anilist", "1"))],
+        ["c"] = [Anime("5", "Saber", 8, ("mal", "11"), ("anilist", "1"))]
+    });
+    Check(merged.Count == 1, "a site that knows both ids joins the other two");
+
+    var dexter = Entry("9", "Dexter: Resurrection", 11) with { Ids = new Dictionary<string, string> { ["imdb"] = "tt9" }, Next = new EpisodeRef(2, 2) };
+    var episode = Watched("Dexter Resurrection", 1, 10, now);
+    merged = Merge(new() { ["c"] = [dexter] }, [episode with { Season = 2, Episode = 1, At = now.AddDays(1) }, episode, Watched("Other name", 2, 2, now) with { Ids = dexter.Ids }]);
+    Check(merged.Count == 1 && merged.Single().History.Count == 3, "two seasons of a TV show are one row");
+    Check(merged.Single().History[0].Season == 2 && merged.Single().Next == new EpisodeRef(2, 2), "the history is newest first and the next episode comes from the site");
+
+    merged = Merge([], [episode with { Season = 2, Episode = 1, At = now.AddDays(1) }, episode]);
+    Check(merged.Single() is { Status: WatchStatus.Watching, Progress: 2, LastWatched: { Season: 2, Number: 1 } }, "a show known only from the history is one row too");
+
+    var sword = Watched("Reincarnated as a Sword", 2, 9, now);
+    merged = Merge(new() { ["a"] = [Anime("1", "Reincarnated as a Sword", 12, ("anilist", "1")), Anime("2", "Reincarnated as a Sword Season 2", 8, ("anilist", "2"))] }, [sword]);
+    Check(merged.Single(show => show.Sites["a"].Id == "2").History.Count == 1, "an anime episode joins its season");
+
+    merged = Merge(new() { ["a"] = [Anime("1", "Sword", 9, ("anilist", "1"))], ["b"] = [Anime("11", "Ken", 7, ("mal", "11"))] }, null,
+        (show, site) => site == "b" && show == TitleKey.Of("Sword", 1) ? "11" : null);
+    Check(merged.Single().Sites.ContainsKey("b"), "a picked entry joins despite its title");
+
+    merged = Merge(new() { ["a"] = [Anime("1", "Sword", 9, ("anilist", "1"), ("mal", "12"))], ["b"] = [Anime("11", "Ken", 7, ("mal", "11")), Anime("12", "Sword", 1, ("mal", "12"))] }, null,
+        (show, site) => site == "b" && show == TitleKey.Of("Sword", 1) ? "11" : null);
+    Check(merged.Count == 2 && merged.Single(show => show.Sites.Count == 2).Sites["b"].Id == "11", "a pick replaces the entry that was joined");
+
+    merged = Merge([], [new("Heat", null, null, null, MediaKind.Movie, false, new Dictionary<string, string>(), null, "check-video", now)]);
+    Check(merged.Single() is { Status: WatchStatus.Completed, Kind: MediaKind.Movie }, "a watched movie without a site is completed");
+
+    merged = Merge(new() { ["c"] = [Entry("1", "Fargo", 3)] }, [new("Fargo", null, null, null, MediaKind.Movie, false, new Dictionary<string, string>(), null, "check-video", now)]);
+    Check(merged.Count == 2, "a movie and a TV show with one name stay apart");
+
+    merged = Merge(new() { ["a"] = [Anime("1", "Sword", 9, ("anilist", "1")) with { Episodes = 12 }, Anime("2", "Bow", 12, ("anilist", "2")) with { Episodes = 12 }] });
+    Check(merged[0].Next == new EpisodeRef(null, 10) && merged[0].LastWatched == new EpisodeRef(null, 9) && merged[1].Next is null, "an anime continues after its last episode");
 }
 
 static WatchedEpisode Watched(string title, int? season, int? episode, DateTimeOffset at) =>
