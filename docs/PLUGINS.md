@@ -213,12 +213,14 @@ context.Watchlist.Report(new SyncReport(media, SyncOutcome.Synced, entry));
 | `SearchAsync` | Shows on the site that match a text, for picking a match by hand. They need not be on the user's list: leave `Status` empty for those. |
 | `FindAsync` | The entry for what played, or `null`. Aura calls it when a show isn't on the site's list yet. |
 | `SaveAsync` | Sends one change and returns the entry as the site has it afterwards. Throw if it failed. |
+| `PastAsync` | Optional, since Aura 1.6. When the user watched what is already on the site, for the History tab: one `PastWatch` per episode, with `Episode` left `null` for a movie or a whole show. `since` is `null` the first time; later, return only what changed after it. Aura asks at most once a day, when the page opens. |
 
 - Register when syncing starts, and dispose the registration in `StopAsync` and when the site rejects the sign-in.
 - Put every ID the site gives you in `SiteEntry.Ids`, under `MediaIdKeys`. Aura joins the same show across sites by these, and by title only when they don't disagree.
 - `SiteChange` holds only what changes. `Progress` is the new episode count, and `Watched` lists the episodes it adds, for sites that save single episodes. Never lower the progress on the site.
 - For anime, `EpisodeRef.Season` is `null`, because each season is an entry of its own.
 - Before your plugin looks up a show, ask `context.Watchlist.PickFor(media)`. It returns the entry's `Id` if the user picked a match by hand.
+- If the site knows only the day a show was finished, set `SiteEntry.FinishedOn`. The History shows it as one line when no single episodes are known. Never make up a date.
 - Report every automatic sync once it is decided: `Synced`, `AlreadyThere`, `Skipped` (your plugin's settings rule it out), `NoMatch` or `Failed`.
 
 ### Browser pages

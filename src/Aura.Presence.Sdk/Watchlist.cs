@@ -51,7 +51,11 @@ public sealed record SiteEntry
     public EpisodeRef? Next { get; init; }
 
     public DateTimeOffset? ChangedAt { get; init; }
+
+    public DateOnly? FinishedOn { get; init; }
 }
+
+public sealed record PastWatch(string EntryId, EpisodeRef? Episode, DateTimeOffset At);
 
 public sealed record SiteChange(WatchStatus? Status, int? Progress, IReadOnlyList<EpisodeRef> Watched);
 
@@ -72,6 +76,8 @@ public interface IWatchSite
     Task<SiteEntry?> FindAsync(NowPlaying media, CancellationToken cancellationToken);
 
     Task<SiteEntry> SaveAsync(SiteEntry entry, SiteChange change, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<PastWatch>> PastAsync(DateTimeOffset? since, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<PastWatch>>([]);
 }
 
 public interface IWatchlist

@@ -308,6 +308,7 @@ public sealed class ShowPage : ListPage
         static (int, int) Place(EpisodeRef episode) => (episode.Season ?? 1, episode.Number);
         var seen = Show.History.Where(episode => episode.Episode is not null)
             .GroupBy(episode => (Show.IsAnime ? null : episode.Season, episode.Episode!.Value)).ToDictionary(group => group.Key, group => group.First());
+        var past = context.Past.Where(watch => ReferenceEquals(watch.Show, Show)).ToList();
         var titles = air?.Episodes.ToDictionary(episode => Place(new EpisodeRef(episode.Season, episode.Number)), episode => episode.Title) ?? [];
         var playing = context.Playing?.Media is { Episode: { } playingNumber } media && ShowMerger.Match(context.Shows, media) is { } match && match == Show
             ? new EpisodeRef(Show.IsAnime ? null : media.Season, playingNumber) : null;
@@ -334,7 +335,8 @@ public sealed class ShowPage : ListPage
             var title = titles.GetValueOrDefault(Place(episode)) is { Length: > 0 } known ? known : entry?.EpisodeTitle is { Length: > 0 } named ? named : $"Episode {episode.Number}";
             var detail = playing is not null && Place(episode) == Place(playing) ? $"Playing now in {_nameOf(context.Playing!.SourceId)}"
                 : !watched && entry is null ? "Not watched"
-                : entry is null ? "Watched"
+                : entry is null ? past.FirstOrDefault(watch => (watch.Season ?? 1) == (episode.Season ?? 1) && watch.From <= episode.Number && episode.Number <= watch.To) is { } before
+                    ? $"{WatchRows.Day(before.At.LocalDateTime.Date, context.Now, "MMM d")}, on {context.SiteName(before.SiteId)}" : "Watched"
                 : $"{WatchRows.Day(entry.At.LocalDateTime.Date, context.Now, "MMM d")}{WatchRows.Where(entry.Source, _nameOf)}";
 
             return new EpisodeLine(episode, title, detail, !watched && next is not null && Place(episode).CompareTo(Place(next)) > 0 && _service.Sites.Count > 0)

@@ -20,9 +20,13 @@ public sealed record WatchContext(IReadOnlyList<Show> Shows, MediaUpdate? Playin
 {
     public IReadOnlyList<(string Id, string Name, object? Icon)> Sites { get; init; } = [];
 
+    public IReadOnlyList<SeenBefore> Past { get; init; } = [];
+
     public bool SeasonOnTop { get; init; }
 
     public WatchView View { get; init; }
+
+    public string SiteName(string siteId) => Sites.FirstOrDefault(site => site.Id == siteId).Name ?? siteId;
 }
 
 public abstract class WatchItem : Observable
@@ -181,11 +185,11 @@ public sealed record HistoryLook(string Title, string Sub, string? Problem, stri
     public BitmapImage? Poster => Posters.Of(PosterUrl);
 }
 
-public sealed class HistoryRow(Show show, WatchedEpisode episode, HistoryLook look) : ListRow
+public sealed class HistoryRow(string id, Show show, HistoryLook look) : ListRow
 {
     private HistoryLook _look = look;
 
-    public override string Id { get; } = $"{episode.At.Ticks}:{episode.Key}:{episode.Episode}";
+    public override string Id => id;
 
     public Show Show { get; private set; } = show;
 
@@ -254,19 +258,21 @@ public static class WatchRows
             : "Change a show's status on its page to move it here.")];
     }
 
-    public static IReadOnlyList<WatchItem> History(WatchContext context, IReadOnlyList<WatchedEpisode> history, string query)
+    public static IReadOnlyList<WatchItem> History(WatchContext context, IReadOnlyList<WatchedEpisode> history, string query, int most = int.MaxValue)
     {
         query = query.Trim();
         var shows = context.Shows.SelectMany(show => show.History.Select(episode => (episode, show))).DistinctBy(seen => seen.episode, ReferenceEqualityComparer.Instance)
             .ToDictionary<(WatchedEpisode Episode, Show Show), WatchedEpisode, Show>(seen => seen.Episode, seen => seen.Show, ReferenceEqualityComparer.Instance);
         var items = new List<WatchItem>();
+        var seenByAura = history.Where(shows.ContainsKey)
+            .Where(episode => Matches(shows[episode], query) || episode.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase))
+            .Select(episode => (episode.At, Row: (Func<HistoryRow>)(() => HistoryRowOf(shows[episode], episode, context))));
+        var before = context.Past.Where(seen => Matches(seen.Show, query)).Select(seen => (seen.At, Row: (Func<HistoryRow>)(() => HistoryRowOf(seen, context))));
 
-        foreach (var day in history.Where(shows.ContainsKey).Select(episode => (Episode: episode, Show: shows[episode]))
-                     .Where(seen => Matches(seen.Show, query) || seen.Episode.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase))
-                     .GroupBy(seen => seen.Episode.At.LocalDateTime.Date))
+        foreach (var day in seenByAura.Concat(before).OrderByDescending(seen => seen.At).Take(most).GroupBy(seen => seen.At.LocalDateTime.Date))
         {
             items.Add(new GroupHeader(Day(day.Key, context.Now, "dddd, MMMM d"), ""));
-            items.AddRange(Card(day.Select(seen => HistoryRowOf(seen.Show, seen.Episode, context))));
+            items.AddRange(Card(day.Select(seen => seen.Row())));
         }
 
         return items.Count > 0 ? items : [query.Length > 0
@@ -430,7 +436,7 @@ public static class WatchRows
         var marks = context.MarksOf(show, episode);
         var season = SeasonOf(show, show.IsAnime ? null : episode.Season);
 
-        return new HistoryRow(show, episode, new HistoryLook(
+        return new HistoryRow($"{episode.At.Ticks}:{episode.Key}:{episode.Episode}", show, new HistoryLook(
             show.Title,
             episode.Episode is { } number ? $"{season} · Episode {number}" : season,
             marks.Where(mark => mark.Bad).Select(mark => mark.Name).ToList() is { Count: > 0 } missing ? $" · Not on {string.Join(" and ", missing)}" : null,
@@ -439,6 +445,25 @@ public static class WatchRows
             episode.Source == WatchlistService.ByHand ? WatchlistService.ByHand : context.NameOf(episode.Source)))
         {
             Marks = marks
+        };
+    }
+
+    private static HistoryRow HistoryRowOf(SeenBefore seen, WatchContext context)
+    {
+        var show = seen.Show;
+        var season = SeasonOf(show, seen.Season);
+        var what = seen.From is { } from ? seen.To > from ? $"Episodes {from}–{seen.To}" : $"Episode {from}"
+            : show.Kind == MediaKind.Movie ? null : show.Episodes is { } total ? $"{Finished}, {Episodes(total)}" : Finished;
+
+        return new HistoryRow($"{seen.SiteId}:{show.Sites[seen.SiteId].Id}:{seen.At.Ticks}:{seen.Season}:{seen.From}", show, new HistoryLook(
+            show.Title,
+            what is null ? season : $"{season} · {what}",
+            null,
+            Posters.UrlOf(show),
+            seen.DayOnly ? "" : seen.At.LocalDateTime.ToString("HH:mm", CultureInfo.InvariantCulture),
+            context.SiteName(seen.SiteId)))
+        {
+            Marks = []
         };
     }
 }

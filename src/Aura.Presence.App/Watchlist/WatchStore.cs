@@ -27,20 +27,24 @@ public sealed class WatchStore
     private readonly Lock _gate = new();
     private readonly string _file;
     private readonly string _listsFile;
+    private readonly string _pastFile;
     private readonly Dictionary<string, string> _picks;
     private readonly HashSet<string> _dismissed;
     private IReadOnlyList<WatchedEpisode> _history;
     private IReadOnlyDictionary<string, SiteList> _lists;
+    private IReadOnlyDictionary<string, PastList> _past;
 
     public WatchStore(string folder)
     {
         _file = Path.Combine(folder, "watchlist.json");
         _listsFile = Path.Combine(folder, "watchlist-cache.json");
+        _pastFile = Path.Combine(folder, "watchlist-past.json");
         var saved = _files.Load<Saved>(_file) ?? new Saved([], [], []);
         _history = saved.History;
         _picks = saved.Picks;
         _dismissed = saved.Dismissed;
         _lists = _files.Load<Dictionary<string, SiteList>>(_listsFile) ?? [];
+        _past = _files.Load<Dictionary<string, PastList>>(_pastFile) ?? [];
     }
 
     public IReadOnlyList<WatchedEpisode> History
@@ -58,6 +62,15 @@ public sealed class WatchStore
         {
             lock (_gate)
                 return _lists;
+        }
+    }
+
+    public IReadOnlyDictionary<string, PastList> Past
+    {
+        get
+        {
+            lock (_gate)
+                return _past;
         }
     }
 
@@ -131,6 +144,15 @@ public sealed class WatchStore
         {
             _lists = new Dictionary<string, SiteList>(_lists) { [siteId] = list };
             _files.Write(_listsFile, _lists);
+        }
+    }
+
+    public void AddPast(string siteId, PastList fresh)
+    {
+        lock (_gate)
+        {
+            _past = new Dictionary<string, PastList>(_past) { [siteId] = fresh with { Watches = [.. (_past.GetValueOrDefault(siteId)?.Watches ?? []).Union(fresh.Watches)] } };
+            _files.Write(_pastFile, _past);
         }
     }
 

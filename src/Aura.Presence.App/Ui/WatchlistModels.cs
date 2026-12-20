@@ -216,7 +216,7 @@ public abstract class ListPage : Observable
     {
         var sites = service.Sites.OrderBy(site => site.Key, StringComparer.Ordinal).Select(site => (Id: site.Key, site.Value.Name, Icon: iconOf(site.Key))).ToList();
 
-        return new WatchContext(service.Shows, service.Playing, service.AirOf, MarksOf, nameOf, service.Now) { Sites = sites };
+        return new WatchContext(service.Shows, service.Playing, service.AirOf, MarksOf, nameOf, service.Now) { Sites = sites, Past = service.Past };
 
         IReadOnlyList<SiteMark> MarksOf(Show show, WatchedEpisode? episode)
         {
@@ -256,10 +256,13 @@ public sealed class WatchlistPage : ListPage
 {
     public const string TrackingCategory = "Tracking";
 
+    private const int LinesAtOnce = 200;
+
     private static readonly PageEnd End = new();
 
     private readonly WatchToolbar _toolbar = new();
     private string _sites = "";
+    private int _lines = LinesAtOnce;
 
     public WatchlistPage()
     {
@@ -268,6 +271,7 @@ public sealed class WatchlistPage : ListPage
         _toolbar.View = App.Current.WatchView;
         _toolbar.Changed += () =>
         {
+            _lines = LinesAtOnce;
             App.Current.SeasonOnTop = _toolbar.ShowsSeason;
             App.Current.WatchView = _toolbar.View;
             Update(App.Current);
@@ -275,6 +279,15 @@ public sealed class WatchlistPage : ListPage
     }
 
     public void Open() => _ = App.Current.Watchlist.RefreshAsync();
+
+    public void ShowOlder()
+    {
+        if (!_toolbar.ShowsHistory || Items.OfType<HistoryRow>().Count() < _lines)
+            return;
+
+        _lines += LinesAtOnce;
+        Update(App.Current);
+    }
 
     public void Update(App app)
     {
@@ -297,7 +310,7 @@ public sealed class WatchlistPage : ListPage
             .. Notices(service),
             .. Setup(app),
             _toolbar,
-            .. _toolbar.ShowsHistory ? WatchRows.History(context, service.History, _toolbar.Query) : WatchRows.Shows(context, _toolbar.Filter, _toolbar.Query),
+            .. _toolbar.ShowsHistory ? WatchRows.History(context, service.History, _toolbar.Query, _lines) : WatchRows.Shows(context, _toolbar.Filter, _toolbar.Query),
             End
         ]);
     }
@@ -307,6 +320,7 @@ public sealed class WatchlistPage : ListPage
         var service = app.Watchlist;
         _toolbar.ReadText = service.Sites.Count == 0 ? ""
             : service.Reading ? "Reading your lists…"
+            : _toolbar.ShowsHistory && service.ReadingPast ? "Reading your old watch dates…"
             : service.ReadAt is not { } read ? "Your lists weren’t read yet"
             : $"Your lists were read {Ago(service.Now - read)}";
     }

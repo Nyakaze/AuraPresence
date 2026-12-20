@@ -10,6 +10,7 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
     private const int DefaultPercent = 80;
 
     private static readonly TimeSpan FreshFor = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan PastFreshFor = TimeSpan.FromDays(1);
 
     private readonly AppLog _log = AppLog.For("Watchlist");
     private readonly TimeProvider _time = time ?? TimeProvider.System;
@@ -21,7 +22,9 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
     private readonly Dictionary<string, List<SiteEntry>> _keptWhileReading = [];
     private ImmutableDictionary<string, IWatchSite> _sites = ImmutableDictionary<string, IWatchSite>.Empty;
     private IReadOnlyList<Show>? _shows;
+    private (IReadOnlyList<Show>? Of, IReadOnlyList<SeenBefore> Seen) _past;
     private Task? _reading;
+    private Task? _readingPast;
 
     public event Action? Changed;
 
@@ -35,6 +38,20 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
         {
             lock (_gate)
                 return _shows ??= Current();
+        }
+    }
+
+    public IReadOnlyList<SeenBefore> Past
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_past.Of != Shows)
+                    _past = (Shows, PastWatches.Combine(Shows, store.Past));
+
+                return _past.Seen;
+            }
         }
     }
 
@@ -53,6 +70,8 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
     }
 
     public bool Reading => _reading is not null;
+
+    public bool ReadingPast => _readingPast is not null;
 
     public DateTimeOffset? ReadAt => store.Lists
         .Where(list => _sites.ContainsKey(list.Key) && list.Value.ReadAt > DateTimeOffset.MinValue).Select(list => (DateTimeOffset?)list.Value.ReadAt).Min();
@@ -76,6 +95,17 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
                 _reading = Task.Run(() => ReadAsync(force));
 
             return _reading!;
+        }
+    }
+
+    public Task ReadPastAsync()
+    {
+        lock (_gate)
+        {
+            if (_readingPast is null && PastDue() is { Length: > 0 } due)
+                _readingPast = Task.Run(() => ReadPastAsync(due));
+
+            return _readingPast ?? Task.CompletedTask;
         }
     }
 
@@ -224,7 +254,53 @@ public sealed partial class WatchlistService(WatchStore store, AirDates? air = n
             lock (_gate)
                 _reading = null;
 
+            _ = ReadPastAsync();
             Changed?.Invoke();
+        }
+    }
+
+    private KeyValuePair<string, IWatchSite>[] PastDue() =>
+        [.. _sites.Where(site => !store.Past.TryGetValue(site.Key, out var past) || _time.GetUtcNow() - past.ReadAt > PastFreshFor)];
+
+    private async Task ReadPastAsync(KeyValuePair<string, IWatchSite>[] due)
+    {
+        try
+        {
+            await Task.WhenAll(due.Select(site => ReadPastAsync(site.Key, site.Value)));
+        }
+        finally
+        {
+            lock (_gate)
+                _readingPast = null;
+
+            Changed?.Invoke();
+        }
+    }
+
+    private async Task ReadPastAsync(string siteId, IWatchSite site)
+    {
+        try
+        {
+            var now = _time.GetUtcNow();
+            var watches = await site.PastAsync(store.Past.GetValueOrDefault(siteId)?.ReadAt - PastFreshFor, CancellationToken.None);
+
+            if (watches.Count == 0 && !store.Past.ContainsKey(siteId))
+                return;
+
+            lock (_gate)
+            {
+                if (_sites.GetValueOrDefault(siteId) != site)
+                    return;
+
+                store.AddPast(siteId, new PastList(now, watches));
+            }
+
+            _log.Info($"Read {watches.Count} old watch dates from {site.Name}.");
+            Invalidate();
+        }
+        catch (Exception exception)
+        {
+            _log.Warn($"Couldn't read the old watch dates on {site.Name}; Aura tries again when the Watchlist opens.", exception);
         }
     }
 

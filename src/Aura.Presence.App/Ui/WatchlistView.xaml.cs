@@ -19,6 +19,12 @@ public partial class WatchlistView : UserControl
         _scroller.ScrollToVerticalOffset(((WatchlistPage)DataContext).Offset);
     }
 
+    private void List_Scrolled(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.OriginalSource == _scroller && e.VerticalChange > 0 && e.ExtentHeight - e.VerticalOffset < e.ViewportHeight * 3)
+            ((WatchlistPage)DataContext).ShowOlder();
+    }
+
     private void List_Unloaded(object sender, RoutedEventArgs e)
     {
         if (DataContext is WatchlistPage page && _scroller is not null)

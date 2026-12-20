@@ -27,6 +27,8 @@ await FailuresCanBeFixed();
 await ChangesStayWithTheirShow();
 await FailuresGiveNotices();
 RowsAreArranged();
+PastWatchesCombine();
+await PastIsRead();
 await ShowPageListsEpisodes();
 Directory.Delete(Folders.Root, recursive: true);
 Console.WriteLine("All watchlist checks passed.");
@@ -655,6 +657,10 @@ static async Task ShowPageListsEpisodes()
     var lupin = Page("Lupin");
     Check(lupin.Episodes.All(episode => episode.Detail == "Watched") && lupin.Items.OfType<GroupHeader>().Select(header => header.Title).SequenceEqual(["Synced to", "Season 2", "Season 1"]), "a completed show was watched, season by season");
     Check(ShowProgress.Of(service.Shows.Single(show => show.Title == "Lupin"), service.AirOf(service.Shows.Single(show => show.Title == "Lupin"))) is { Season: 2, At: 2, Total: 2, Left: 0 }, "a completed show has nothing left");
+    tv.Past = [new PastWatch("3", new EpisodeRef(1, 2), new DateTimeOffset(new DateTime(2021, 3, 1, 20, 0, 0, DateTimeKind.Local)))];
+    store.AddPast("tv", new PastList(time.GetUtcNow(), tv.Past));
+    service.For("tv").Register(tv);
+    Check(Page("Lupin").Episodes.Select(episode => episode.Detail).SequenceEqual(["Watched", "Watched", "Mar 1, 2021, on Tv Site", "Watched"]), "an old date shows at its episode");
     var sword = Page("Sword");
     Check(sword.Sites.Select(site => site.Name).SequenceEqual(["Anime Site", "Tv Site"]), "an anime lists every site");
     Check(sword.Episodes.Count == 9 && sword.Sites[0] is { Text: "Watching, 9 episodes", Trouble: null }, "without air dates an anime lists what was watched");
@@ -794,6 +800,82 @@ static void RowsAreArranged()
         items.SkipWhile(item => item is not GroupHeader header || header.Title != group).Skip(1).TakeWhile(item => item is not GroupHeader).OfType<ShowRow>().Select(row => row.Look.Title);
 }
 
+static void PastWatchesCombine()
+{
+    DateTimeOffset At(int year, int month, int day, int hour = 20, int minute = 0) => new(new DateTime(year, month, day, hour, minute, 0, DateTimeKind.Local));
+    PastWatch Past(string id, int? number, DateTimeOffset at, int? season = null) => new(id, number is { } episode ? new EpisodeRef(season, episode) : null, at);
+    SiteEntry Anime(string id, string title, int? episodes, DateOnly? finished = null) => Entry(id, title, 1) with { IsAnime = true, Episodes = episodes, FinishedOn = finished };
+    string Text(SeenBefore seen) => $"{seen.Show.Title} {seen.SiteId} {seen.Season}:{seen.From}-{seen.To} {seen.At:yyyy-MM-dd}{(seen.DayOnly ? " day" : "")}";
+    IReadOnlyList<string> Combined(IReadOnlyList<WatchedEpisode> history, Dictionary<string, SiteEntry> entries, params (string Site, PastWatch Watch)[] watches) =>
+        [.. PastWatches.Combine(ShowMerger.Merge(entries.ToDictionary(entry => entry.Key, entry => new SiteList(default, [entry.Value])), history, (_, _) => null),
+            watches.GroupBy(watch => watch.Site).ToDictionary(site => site.Key, site => new PastList(default, [.. site.Select(watch => watch.Watch)]))).Select(Text)];
+
+    var both = new Dictionary<string, SiteEntry> { ["al"] = Anime("1", "Sword", 12, new DateOnly(2021, 5, 1)), ["si"] = Anime("9", "Sword", 12) };
+    Check(Combined([], both, ("al", Past("1", 1, At(2021, 3, 1))), ("si", Past("9", 1, At(2024, 1, 1)))) is ["Sword al :1-1 2021-03-01"], "two sites that know an episode give one line, on the earlier day");
+    Check(Combined([], both, ("al", Past("1", 1, At(2021, 3, 1))), ("al", Past("1", 1, At(2023, 3, 1)))) is ["Sword al :1-1 2023-03-01", "Sword al :1-1 2021-03-01"], "a site's rewatch stays, newest first");
+    Check(Combined([], both, ("al", Past("1", 3, At(2021, 3, 1))), ("al", Past("1", 4, At(2021, 3, 1, 20, 1))), ("al", Past("1", 5, At(2021, 3, 1, 21)))) is ["Sword al :5-5 2021-03-01", "Sword al :3-4 2021-03-01"], "episodes marked together are one line");
+    Check(Combined([], both, ("al", Past("1", 11, At(2021, 4, 1))), ("al", Past("1", null, At(2021, 4, 8)))) is ["Sword al :12-12 2021-04-08", "Sword al :11-11 2021-04-01"], "finishing after the episode before is the last episode");
+    Check(Combined([], both, ("al", Past("1", null, At(2021, 4, 8)))) is ["Sword al :- 2021-04-08"], "finishing without episodes is one line");
+    Check(Combined([], both) is ["Sword al :- 2021-05-01 day"], "a finish date is used when nothing else is known");
+    Check(Combined([Watched("Sword", 1, 1, At(2021, 3, 1, 19)) with { IsAnime = true }], both, ("al", Past("1", 1, At(2021, 3, 1))), ("si", Past("9", 1, At(2021, 3, 5)))) is [], "what Aura saw itself isn't listed again");
+    Check(Combined([Watched("Sword", 1, 1, At(2026, 3, 1)) with { IsAnime = true }], both, ("al", Past("1", 1, At(2021, 3, 1)))) is ["Sword al :1-1 2021-03-01"], "an earlier watch stays next to Aura's own");
+    Check(Combined([], both, ("al", Past("77", 1, At(2021, 3, 1))), ("al", Past("1", 1, At(1970, 1, 1)))) is ["Sword al :- 2021-05-01 day"], "unknown shows and impossible dates are left out");
+
+    var series = new Dictionary<string, SiteEntry> { ["si"] = Entry("5", "Silo", 3), };
+    Check(Combined([], series, ("si", Past("5", 10, At(2023, 6, 30), 1)), ("si", Past("5", 1, At(2023, 6, 30), 2)), ("si", Past("5", 1, At(2023, 6, 30), 0))) is ["Silo si 2:1-1 2023-06-30", "Silo si 1:10-10 2023-06-30"], "seasons stay apart, specials are left out");
+    var movie = new Dictionary<string, SiteEntry> { ["si"] = Entry("6", "Dune", 1) with { Kind = MediaKind.Movie, Status = WatchStatus.Completed } };
+    Check(Combined([], movie, ("si", Past("6", null, At(2022, 1, 2)))) is ["Dune si :- 2022-01-02"], "a movie has its day");
+
+    var shows = ShowMerger.Merge(new Dictionary<string, SiteList> { ["si"] = new(default, [both["si"], movie["si"]]), ["ma"] = new(default, [Anime("3", "Bow", 28, new DateOnly(2021, 3, 3))]) }, [], (_, _) => null);
+    var past = PastWatches.Combine(shows, new Dictionary<string, PastList> { ["si"] = new(default, [Past("9", 3, At(2021, 3, 1)), Past("9", 4, At(2021, 3, 1)), Past("6", null, At(2022, 1, 2))]) });
+    var context = new WatchContext(shows, null, _ => null, (_, _) => [], id => id, At(2026, 12, 20)) { Past = past, Sites = [("si", "Simkl", null), ("ma", "MyAnimeList", null)] };
+    var rows = WatchRows.History(context, [], "");
+    Check(rows.OfType<HistoryRow>().Select(row => $"{row.Look.Title}|{row.Look.Sub}|{row.Look.Time}|{row.Look.Source}").SequenceEqual(
+        ["Dune|Movie|20:00|Simkl", "Bow|Season 1 · Finished, 28 episodes||MyAnimeList", "Sword|Season 1 · Episodes 3–4|20:00|Simkl"]), "old dates show in the history with their site");
+    Check(rows.OfType<GroupHeader>().Select(header => header.Title).First() == "Sunday, January 2, 2022", "under their day");
+    Check(WatchRows.History(context, [], "", 2).OfType<HistoryRow>().Select(row => row.Look.Title).SequenceEqual(["Dune", "Bow"]), "a long history starts with the newest lines");
+    Check(rows.OfType<HistoryRow>().DistinctBy(row => row.Id).Count() == 3 && WatchRows.History(context, [], "bow").OfType<HistoryRow>().Count() == 1, "every line is its own, and the search finds them");
+}
+
+static async Task PastIsRead()
+{
+    var time = new FakeTime();
+    var folder = NewFolder();
+    var service = new WatchlistService(new WatchStore(folder), time: time);
+    var first = new PastWatch("1", new EpisodeRef(null, 1), time.GetUtcNow().AddDays(-400));
+    var site = new FakeSite(animeOnly: true) { Entries = [Entry("1", "Sword", 2) with { IsAnime = true }], Past = [first] };
+    var broken = new FakeSite("Broken", animeOnly: true) { PastError = new HttpRequestException("offline") };
+    service.For("a").Register(site);
+    service.For("b").Register(broken);
+    await service.RefreshAsync();
+    await service.ReadPastAsync();
+    Check(service.Past.Single() is { SiteId: "a", From: 1 } && site.PastReads is [null], "old dates are read once, from the start");
+    Check(!service.ReadingPast && broken.PastReads.Count > 0, "a site that fails doesn't stop the others");
+
+    var tries = broken.PastReads.Count;
+    await service.ReadPastAsync();
+    Check(site.PastReads.Count == 1 && broken.PastReads.Count == tries + 1, "not again on the same day, unless it failed");
+    time.Advance(TimeSpan.FromHours(25));
+    site.Past = [first, new PastWatch("1", new EpisodeRef(null, 2), time.GetUtcNow())];
+    await service.ReadPastAsync();
+    Check(site.PastReads.Count == 2 && site.PastReads[1] == time.GetUtcNow().AddHours(-49), "a day later only what is new, with a day to spare");
+    Check(service.Past.Count == 2, "nothing is doubled");
+    Check(service.History.Count == 0 && service.Shows.Single().History.Count == 0 && service.Notices.Count == 0, "old dates never count as Aura's own");
+
+    var old = new FakeSite("Old plugin", animeOnly: true);
+    service.For("c").Register(old);
+    await service.ReadPastAsync();
+    old.Past = [first];
+    await service.ReadPastAsync();
+    Check(old.PastReads is [null, null] && service.Past.Count == 2, "a plugin that only learns to give old dates later is still read from the start");
+
+    var again = new WatchlistService(new WatchStore(folder), time: time);
+    again.For("a").Register(site);
+    Check(again.Past.Count == 2, "old dates survive a restart");
+    service.Remove("a");
+    Check(service.Past.Count == 0, "a site that is gone shows none");
+}
+
 static WatchedEpisode Watched(string title, int? season, int? episode, DateTimeOffset at) =>
     new(title, season, episode, null, MediaKind.Episode, false, new Dictionary<string, string>(), null, "check-video", at);
 
@@ -852,6 +934,18 @@ sealed class FakeSite(string name = "Check Site", bool animeOnly = false, int pe
     public Action? WhileReading { get; set; }
 
     public Func<SiteEntry, SiteChange, SiteEntry>? Answer { get; set; }
+
+    public List<PastWatch> Past { get; set; } = [];
+
+    public Exception? PastError { get; set; }
+
+    public List<DateTimeOffset?> PastReads { get; } = [];
+
+    public Task<IReadOnlyList<PastWatch>> PastAsync(DateTimeOffset? since, CancellationToken cancellationToken)
+    {
+        PastReads.Add(since);
+        return PastError is null ? Task.FromResult<IReadOnlyList<PastWatch>>([.. Past]) : Task.FromException<IReadOnlyList<PastWatch>>(PastError);
+    }
 
     public Task<IReadOnlyList<SiteEntry>> ReadAsync(CancellationToken cancellationToken)
     {

@@ -295,5 +295,5 @@
         </DataTemplate>
 
     </UserControl.Resources>
-    <ItemsControl x:Name="List" Style="{StaticResource LongList}" ItemsSource="{Binding Items}" Loaded="List_Loaded" Unloaded="List_Unloaded" />
+    <ItemsControl x:Name="List" Style="{StaticResource LongList}" ItemsSource="{Binding Items}" ScrollViewer.ScrollChanged="List_Scrolled" Loaded="List_Loaded" Unloaded="List_Unloaded" />
 </UserControl>
