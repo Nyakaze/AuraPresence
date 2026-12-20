@@ -25,8 +25,14 @@ public sealed record AniListMedia(
     public bool IsMovie => Format == "MOVIE";
 }
 
+public sealed record AniListAiring(int Id, int? MalId, string? Status, int? Episodes, int? NextEpisode, DateTimeOffset? NextAt);
+
 public sealed class AniListClient : IDisposable
 {
+    private const int PageSize = 50;
+
+    private const string AiringFields = "id idMal status episodes nextAiringEpisode { episode airingAt }";
+
     private const string MediaFields = "id type format title { romaji english } coverImage { large }";
 
     private const string SearchQuery = $$"""
@@ -102,6 +108,25 @@ public sealed class AniListClient : IDisposable
         return data.GetProperty("Media") is { ValueKind: JsonValueKind.Object } media ? ToMedia(media) : null;
     }
 
+    public async Task<IReadOnlyList<AniListAiring>> AiringAsync(IReadOnlyCollection<int> aniListIds, IReadOnlyCollection<int> malIds,
+        CancellationToken cancellationToken = default)
+    {
+        var found = new List<AniListAiring>();
+
+        foreach (var (filter, ids) in new[] { ("id_in", aniListIds), ("idMal_in", malIds) })
+        {
+            foreach (var page in ids.Chunk(PageSize))
+            {
+                var query = $"query ($ids: [Int]) {{ Page(perPage: {PageSize}) {{ media({filter}: $ids, type: ANIME) {{ {AiringFields} }} }} }}";
+                var variables = new JsonObject { ["ids"] = new JsonArray([.. page.Select(id => JsonValue.Create(id))]) };
+                var data = await AniListGraphQl.QueryAsync(_http, query, variables, null, cancellationToken);
+                found.AddRange(data.GetProperty("Page").GetProperty("media").EnumerateArray().Select(ToAiring));
+            }
+        }
+
+        return found;
+    }
+
     public void Dispose()
     {
         if (_ownsHttp)
@@ -110,6 +135,20 @@ public sealed class AniListClient : IDisposable
 
     public static bool TitlesMatch(string searched, string? romaji, string? english) =>
         Overlaps(searched, romaji) || Overlaps(searched, english);
+
+    private static AniListAiring ToAiring(JsonElement media)
+    {
+        var next = media.GetProperty("nextAiringEpisode");
+        var airs = next.ValueKind is JsonValueKind.Object;
+
+        return new AniListAiring(
+            media.GetProperty("id").GetInt32(),
+            AniListGraphQl.Number(media, "idMal"),
+            AniListGraphQl.Text(media, "status"),
+            AniListGraphQl.Number(media, "episodes"),
+            airs ? AniListGraphQl.Number(next, "episode") : null,
+            airs ? DateTimeOffset.FromUnixTimeSeconds(next.GetProperty("airingAt").GetInt64()) : null);
+    }
 
     private async Task<AniListMedia?> SearchAsync(string search, string requiredTitle, AniListMediaType type,
         CancellationToken cancellationToken)

@@ -4,17 +4,21 @@
 #:project ../src/Aura.Presence.App/Aura.Presence.App.csproj
 
 using System.IO;
+using System.Net.Http;
 using Aura.Presence.App;
 using Aura.Presence.App.Arbitration;
 using Aura.Presence.App.Plugins;
 using Aura.Presence.App.Watchlist;
 using Aura.Presence.Sdk;
+using Aura.Presence.Services.AniList;
+using Aura.Presence.Services.Cinemeta;
 
 await HostTellsTheWatchlist();
 TitlesCompare();
 HistorySurvives();
 await PlaybackCounts();
 ListsBecomeShows();
+await AirDatesCount();
 Directory.Delete(Folders.Root, recursive: true);
 Console.WriteLine("All watchlist checks passed.");
 
@@ -211,6 +215,73 @@ static void ListsBecomeShows()
     Check(merged[0].Next == new EpisodeRef(null, 10) && merged[0].LastWatched == new EpisodeRef(null, 9) && merged[1].Next is null, "an anime continues after its last episode");
 }
 
+static async Task AirDatesCount()
+{
+    var time = new FakeTime();
+    var web = new FakeWeb
+    {
+        ["graphql"] = """
+            {"data":{"Page":{"media":[
+              {"id":1,"idMal":11,"status":"RELEASING","episodes":25,"nextAiringEpisode":{"episode":12,"airingAt":1798300800}},
+              {"id":2,"idMal":12,"status":"FINISHED","episodes":12,"nextAiringEpisode":null},
+              {"id":3,"idMal":null,"status":"RELEASING","episodes":null,"nextAiringEpisode":null}]}}}
+            """,
+        ["tt9.json"] = $$$"""{"meta":{"videos":[{{{string.Join(',', Videos())}}}]}}"""
+    };
+    var air = new AirDates(new AniListClient(new HttpClient(web)), new CinemetaClient(new HttpClient(web)), time);
+    var airing = Show("1", 10, 25, ("anilist", "1"));
+    var byMal = Show("2", 12, 12, ("mal", "12"));
+    var unknown = Show("3", 11, null, ("anilist", "3"));
+    var dexter = Merged(Entry("9", "Dexter", 11) with { Ids = new Dictionary<string, string> { ["imdb"] = "tt9" }, LastWatched = new(2, 1), Next = new(2, 2) });
+    Check(air.For(airing) is null && ShowProgress.Of(dexter, null) is { At: 11, Total: null, Left: 0 }, "without air dates the site's count is used");
+
+    await air.LoadAsync([airing, byMal, unknown, dexter], CancellationToken.None);
+    var progress = ShowProgress.Of(dexter, air.For(dexter));
+    Check(progress is { Season: 2, At: 1, Total: 10, Aired: 7, Left: 6 }, "a TV show counts its current season");
+    Check(air.For(dexter)!.Next == new EpisodeRef(2, 8), "a TV show's next air date is its first episode still to come");
+    progress = ShowProgress.Of(airing, air.For(airing));
+    Check(progress is { At: 10, Total: 25, Aired: 11, Left: 1 } && air.For(airing)!.Next == new EpisodeRef(null, 12), "an airing anime counts what is out");
+    progress = ShowProgress.Of(unknown, air.For(unknown));
+    Check(progress is { At: 11, Total: null, Left: 0 } && progress.NextToWatch == new EpisodeRef(null, 12), "an unknown total works");
+    Check(ShowProgress.Of(byMal, air.For(byMal)) is { Aired: 12, Left: 0, NextToWatch: null }, "a finished anime found by its MyAnimeList id");
+
+    var behind = Merged(Entry("9", "Dexter", 10) with { Ids = dexter.Ids, LastWatched = new(1, 9) });
+    Check(ShowProgress.Of(behind, air.For(behind)) is { Season: 1, At: 9, Left: 8, NextToWatch: { Season: 1, Number: 10 } }, "what's left spans seasons");
+    var caughtUp = Merged(Entry("9", "Dexter", 17) with { Ids = dexter.Ids, LastWatched = new(2, 7) });
+    Check(ShowProgress.Of(caughtUp, air.For(caughtUp)) is { Season: 2, At: 7, Left: 0, NextToWatch: { Number: 8 } }, "an up to date show waits for the next episode");
+
+    var requests = web.Requests;
+    await air.LoadAsync([airing, dexter], CancellationToken.None);
+    Check(web.Requests == requests, "a second load within 6 hours asks nothing");
+    time.Advance(TimeSpan.FromDays(7));
+    Check(air.For(airing) is { Aired: 12, Next: null } && air.For(dexter)!.Aired == 18, "an episode counts as aired once its time passes");
+    web.Clear();
+    await air.LoadAsync([airing, dexter], CancellationToken.None);
+    Check(web.Requests > requests && air.For(airing) is not null && air.For(dexter) is not null, "a failed lookup keeps the old answer");
+
+    var now = new DateTimeOffset(new DateTime(2026, 12, 20, 15, 0, 0));
+    Check(WhenText.Of(now.AddHours(1), now) == "today", "today");
+    Check(WhenText.Of(now.AddDays(1), now) == "tomorrow", "tomorrow");
+    Check(WhenText.Of(now.AddDays(2), now) == "on Tuesday", "a weekday within six days");
+    Check(WhenText.Of(now.AddDays(7), now) == "on December 27", "the same weekday next week is a date");
+    Check(WhenText.Of(now.AddDays(15), now) == "on January 4", "a date after that");
+
+    static Show Merged(SiteEntry entry) =>
+        ShowMerger.Merge(new Dictionary<string, SiteList> { ["a"] = new(DateTimeOffset.UnixEpoch, [entry]) }, [], (_, _) => null).Single();
+    static Show Show(string id, int at, int? total, (string, string) ids) =>
+        Merged(Entry(id, "Anime " + id, at) with { IsAnime = true, Episodes = total, Ids = new[] { ids }.ToDictionary() });
+    static IEnumerable<string> Videos()
+    {
+        yield return """{"season":0,"episode":1,"name":"Special","released":"2025-01-01T00:00:00.000Z"}""";
+
+        for (var number = 1; number <= 10; number++)
+        {
+            yield return $$"""{"season":1,"number":{{number}},"name":"One {{number}}","released":"2025-02-{{number:00}}T00:00:00.000Z"}""";
+            yield return $$"""{"season":2,"episode":{{number}},"name":"Two {{number}}","released":"{{new DateTime(2026, 12, 19).AddDays((number - 7) * 7):yyyy-MM-dd}}T04:00:00.000Z"}""";
+        }
+    }
+}
+
 static WatchedEpisode Watched(string title, int? season, int? episode, DateTimeOffset at) =>
     new(title, season, episode, null, MediaKind.Episode, false, new Dictionary<string, string>(), null, "check-video", at);
 
@@ -338,5 +409,29 @@ sealed class FakeTime : TimeProvider
             Dispose();
             return ValueTask.CompletedTask;
         }
+    }
+}
+
+sealed class FakeWeb : HttpMessageHandler
+{
+    private readonly Dictionary<string, string> _answers = [];
+
+    public int Requests { get; private set; }
+
+    public string this[string address]
+    {
+        set => _answers[address] = value;
+    }
+
+    public void Clear() => _answers.Clear();
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Requests++;
+        var address = request.RequestUri!.AbsoluteUri.Contains("graphql") ? "graphql" : request.RequestUri.Segments[^1];
+
+        return _answers.TryGetValue(address, out var answer)
+            ? Task.FromResult(new HttpResponseMessage { Content = new StringContent(answer) })
+            : Task.FromException<HttpResponseMessage>(new HttpRequestException("offline"));
     }
 }
