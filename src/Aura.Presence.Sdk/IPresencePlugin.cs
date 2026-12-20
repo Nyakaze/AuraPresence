@@ -27,6 +27,8 @@ public interface IPluginContext
 
     IBrowser Browser { get; }
 
+    IWatchlist Watchlist { get; }
+
     IPluginLog Log { get; }
 
     IPluginSettings Settings { get; }

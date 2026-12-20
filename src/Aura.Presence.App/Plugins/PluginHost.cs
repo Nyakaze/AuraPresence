@@ -1,4 +1,5 @@
 using Aura.Presence.App.Arbitration;
+using Aura.Presence.App.Watchlist;
 using Aura.Presence.Sdk;
 
 namespace Aura.Presence.App.Plugins;
@@ -39,12 +40,14 @@ public sealed class PluginHost : IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly MediaBus _mediaBus = new();
+    private readonly WatchlistService _watchlist;
     private List<LoadedPlugin> _plugins = [];
 
-    public PluginHost(ActivityArbiter arbiter, JsonSettings settings)
+    public PluginHost(ActivityArbiter arbiter, JsonSettings settings, WatchlistService? watchlist = null)
     {
         _arbiter = arbiter;
         _settings = settings;
+        _watchlist = watchlist ?? new WatchlistService();
     }
 
     public event Action? Changed;
@@ -67,7 +70,7 @@ public sealed class PluginHost : IAsyncDisposable
                 continue;
             }
 
-            var context = new PluginContext(plugin, _arbiter, _mediaBus);
+            var context = new PluginContext(plugin, _arbiter, _mediaBus, _watchlist);
             context.HealthChanged += (_, _) => Changed?.Invoke();
             added.Add(new LoadedPlugin(plugin, context, !disabled.Contains(plugin.Id)));
         }
@@ -206,6 +209,7 @@ public sealed class PluginHost : IAsyncDisposable
             _log.Error($"Plugin '{loaded.Id}' failed to stop cleanly.", exception);
         }
 
+        _watchlist.Remove(loaded.Id);
         _arbiter.Withdraw(loaded.Id);
         await loaded.Context.Media.PublishAsync(null);
     }

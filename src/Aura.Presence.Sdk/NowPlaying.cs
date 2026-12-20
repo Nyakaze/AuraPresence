@@ -22,6 +22,8 @@ public static class MediaIdKeys
     public const string MyAnimeList = "mal";
     public const string AniList = "anilist";
     public const string AniDb = "anidb";
+    public const string Simkl = "simkl";
+    public const string Tvdb = "tvdb";
 }
 
 public sealed record NowPlaying

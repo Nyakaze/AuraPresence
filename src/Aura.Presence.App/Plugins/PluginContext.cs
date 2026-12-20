@@ -1,4 +1,5 @@
 using Aura.Presence.App.Arbitration;
+using Aura.Presence.App.Watchlist;
 using Aura.Presence.Sdk;
 
 namespace Aura.Presence.App.Plugins;
@@ -9,12 +10,13 @@ public sealed class PluginContext : IPluginContext, IActivityReporter
     private readonly string _sourceId;
     private readonly int _priority;
 
-    public PluginContext(IPresencePlugin plugin, ActivityArbiter arbiter, MediaBus mediaBus)
+    public PluginContext(IPresencePlugin plugin, ActivityArbiter arbiter, MediaBus mediaBus, WatchlistService watchlist)
     {
         _arbiter = arbiter;
         _sourceId = plugin.Id;
         _priority = plugin.DefaultPriority;
         Media = mediaBus.For(plugin.Id);
+        Watchlist = watchlist.For(plugin.Id);
         DataDirectory = AppPaths.PluginDataFor(plugin.Id);
         Log = AppLog.For(plugin.Id);
         Settings = new JsonSettings(Path.Combine(DataDirectory, "settings.json"));
@@ -33,6 +35,8 @@ public sealed class PluginContext : IPluginContext, IActivityReporter
     public IActivityReporter Activity => this;
 
     public IMediaBus Media { get; }
+
+    public IWatchlist Watchlist { get; }
 
     public bool UsesBrowser { get; private set; }
 
