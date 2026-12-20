@@ -19,6 +19,7 @@ HistorySurvives();
 await PlaybackCounts();
 ListsBecomeShows();
 await AirDatesCount();
+await ListsAreRead();
 Directory.Delete(Folders.Root, recursive: true);
 Console.WriteLine("All watchlist checks passed.");
 
@@ -282,6 +283,65 @@ static async Task AirDatesCount()
     }
 }
 
+static async Task ListsAreRead()
+{
+    var time = new FakeTime();
+    var folder = NewFolder();
+    var store = new WatchStore(folder);
+    store.SetList("a", new SiteList(time.GetUtcNow().AddHours(-1), [Entry("1", "Sword", 8) with { IsAnime = true }, Entry("2", "Bow", 3) with { IsAnime = true }]));
+    var service = new WatchlistService(store, time: time);
+    Check(service.Shows.Count == 0, "a site that isn't there any more shows nothing");
+    var first = new FakeSite("First", animeOnly: true) { Entries = [Entry("1", "Sword", 9) with { IsAnime = true }, Entry("2", "Bow", 3) with { IsAnime = true }] };
+    var second = new FakeSite("Second", animeOnly: true) { Entries = [Entry("22", "Bow", 4) with { IsAnime = true }] };
+    service.For("a").Register(first);
+    service.For("b").Register(second);
+    Check(service.Shows.Count == 2, "the saved lists show before anything is read");
+
+    var changes = 0;
+    service.Changed += () => changes++;
+    await Task.WhenAll(service.RefreshAsync(), service.RefreshAsync());
+    Check(first.Reads == 1, "two refreshes at once read once");
+    Check(changes > 0 && service.Shows.Single(show => show.Title == "Sword").Progress == 9, "the new list shows");
+    time.Advance(TimeSpan.FromMinutes(4));
+    await service.RefreshAsync();
+    Check(first.Reads == 1 && service.ReadAt == time.GetUtcNow().AddMinutes(-4), "a refresh within 5 minutes reads nothing");
+    first.Error = new HttpRequestException("offline");
+    time.Advance(TimeSpan.FromMinutes(2));
+    await service.RefreshAsync();
+    Check(service.Shows.Count == 2 && second.Reads == 2, "a site that fails keeps its last list");
+    Check(service.ReadAt == time.GetUtcNow().AddMinutes(-6), "and the page says how old that is");
+    first.Error = null;
+    service.For("a").Register(first);
+    await service.RefreshAsync();
+    Check(first.Reads == 3, "a site that signs in again is read again");
+    Check(first.Saved.Count + second.Saved.Count == 0, "reading never writes");
+    first.WhileReading = () => service.For("a").Report(new SyncReport(new NowPlaying { Title = "Bow", Season = 1, Episode = 5, Kind = MediaKind.Episode }, SyncOutcome.Synced, Entry("2", "Bow", 5) with { IsAnime = true }));
+    await service.RefreshAsync(force: true);
+    Check(service.Shows.Single(show => show.Title == "Bow").Progress == 5 && !service.Reading, "an episode synced while the list is read isn't lost");
+
+    var media = new NowPlaying { Title = "Sword", Kind = MediaKind.Episode, Season = 1, Episode = 10 };
+    service.For("a").Report(new SyncReport(media, SyncOutcome.Synced, Entry("1", "Sword", 10) with { IsAnime = true }));
+    Check(service.Shows.Single(show => show.Title == "Sword").Progress == 10, "a synced episode shows without reading again");
+    service.For("b").Report(new SyncReport(media, SyncOutcome.NoMatch));
+    Check(service.Notices.Single() is { SiteId: "b", Episode: 10 }, "an anime one site doesn't know gives a notice");
+    var sword = service.Shows.Single(show => show.Title == "Sword");
+    Check(service.NeedsAttention(sword, "b") && !service.NeedsAttention(sword, "a"), "that site is marked");
+    service.Dismiss(service.Notices.Single());
+    Check(service.Notices.Count == 0 && service.NeedsAttention(sword, "b"), "a dismissed notice stays away, the mark stays");
+    Check(new WatchlistService(new WatchStore(folder)).Notices.Count == 0, "also after a restart");
+
+    service.For("b").Report(new SyncReport(media with { Title = "Shadowhunters" }, SyncOutcome.NoMatch));
+    Check(service.Notices.Count == 0, "a TV show no anime site knows gives none");
+
+    var playing = media with { Title = "Heat", Kind = MediaKind.Movie, Season = null, Episode = null, Position = TimeSpan.FromMinutes(1), Duration = TimeSpan.FromMinutes(100) };
+    await service.SeeAsync(new MediaUpdate("check-video", playing, time.GetUtcNow()));
+    Check(service.Playing is { Media.Title: "Heat", SourceId: "check-video" }, "what plays now is known");
+    await service.SeeAsync(new MediaUpdate("check-music", playing with { Kind = MediaKind.Track }, time.GetUtcNow()));
+    Check(service.Playing?.SourceId == "check-video", "music doesn't replace it");
+    await service.SeeAsync(new MediaUpdate("check-video", null, time.GetUtcNow()));
+    Check(service.Playing is null, "nothing plays once the player stops");
+}
+
 static WatchedEpisode Watched(string title, int? season, int? episode, DateTimeOffset at) =>
     new(title, season, episode, null, MediaKind.Episode, false, new Dictionary<string, string>(), null, "check-video", at);
 
@@ -337,9 +397,12 @@ sealed class FakeSite(string name = "Check Site", bool animeOnly = false, int pe
 
     public int Reads { get; private set; }
 
+    public Action? WhileReading { get; set; }
+
     public Task<IReadOnlyList<SiteEntry>> ReadAsync(CancellationToken cancellationToken)
     {
         Reads++;
+        WhileReading?.Invoke();
         return Error is null ? Task.FromResult<IReadOnlyList<SiteEntry>>([.. Entries]) : Task.FromException<IReadOnlyList<SiteEntry>>(Error);
     }
 

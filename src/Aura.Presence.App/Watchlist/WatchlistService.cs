@@ -3,15 +3,24 @@ using Aura.Presence.Sdk;
 
 namespace Aura.Presence.App.Watchlist;
 
-public sealed class WatchlistService(WatchStore store, TimeProvider? time = null)
+public sealed record SyncNotice(Show Show, string SiteId, int? Episode);
+
+public sealed class WatchlistService(WatchStore store, AirDates? air = null, TimeProvider? time = null)
 {
     private const int DefaultPercent = 80;
+
+    private static readonly TimeSpan FreshFor = TimeSpan.FromMinutes(5);
 
     private readonly AppLog _log = AppLog.For("Watchlist");
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, (TitleKey Show, int? Episode, int Ids)> _counted = [];
+    private readonly Dictionary<string, MediaUpdate> _playing = [];
+    private readonly HashSet<string> _unread = [];
+    private readonly Dictionary<string, List<SiteEntry>> _keptWhileReading = [];
     private ImmutableDictionary<string, IWatchSite> _sites = ImmutableDictionary<string, IWatchSite>.Empty;
+    private IReadOnlyList<Show>? _shows;
+    private Task? _reading;
 
     public event Action? Changed;
 
@@ -19,23 +28,103 @@ public sealed class WatchlistService(WatchStore store, TimeProvider? time = null
 
     public int WatchedPercent => _sites.Values.Select(site => site.WatchedPercent).DefaultIfEmpty(DefaultPercent).Min();
 
+    public IReadOnlyList<Show> Shows
+    {
+        get
+        {
+            lock (_gate)
+                return _shows ??= ShowMerger.Merge(store.Lists.Where(list => _sites.ContainsKey(list.Key)).ToDictionary(), store.History, store.Pick);
+        }
+    }
+
+    public IReadOnlyList<SyncNotice> Notices =>
+        [.. Shows.SelectMany(show => _sites.Keys
+            .Where(siteId => IsMissing(show, siteId) && !show.Keys.Any(key => store.IsDismissed(key, siteId)))
+            .Select(siteId => new SyncNotice(show, siteId, show.History.First(episode => episode.Sites.ContainsKey(siteId)).Episode)))];
+
+    public MediaUpdate? Playing
+    {
+        get
+        {
+            lock (_gate)
+                return _playing.Values.OrderByDescending(update => update.Media!.State == PlaybackState.Playing).ThenByDescending(update => update.At).FirstOrDefault();
+        }
+    }
+
+    public bool Reading => _reading is not null;
+
+    public DateTimeOffset? ReadAt => store.Lists
+        .Where(list => _sites.ContainsKey(list.Key) && list.Value.ReadAt > DateTimeOffset.MinValue).Select(list => (DateTimeOffset?)list.Value.ReadAt).Min();
+
+    public AirInfo? AirOf(Show show) => air?.For(show);
+
+    public async Task LoadAirAsync(params IReadOnlyCollection<Show> shows)
+    {
+        if (air is null)
+            return;
+
+        await air.LoadAsync(shows, CancellationToken.None);
+        Changed?.Invoke();
+    }
+
+    public Task RefreshAsync(bool force = false)
+    {
+        lock (_gate)
+        {
+            if (!Reading)
+                _reading = Task.Run(() => ReadAsync(force));
+
+            return _reading!;
+        }
+    }
+
+    public bool NeedsAttention(Show show, string siteId) =>
+        IsMissing(show, siteId) || (LastOutcome(show, siteId) == SyncOutcome.Failed && !(show.Sites.GetValueOrDefault(siteId)?.Progress >= show.Progress));
+
+    public void Dismiss(SyncNotice notice)
+    {
+        foreach (var key in notice.Show.Keys)
+            store.Dismiss(key, notice.SiteId);
+
+        Changed?.Invoke();
+    }
+
     public IWatchlist For(string pluginId) => new PluginWatchlist(this, pluginId);
 
     public void Remove(string pluginId)
     {
         if (ImmutableInterlocked.TryRemove(ref _sites, pluginId, out _))
-            Changed?.Invoke();
+            Invalidate();
     }
 
     public ValueTask SeeAsync(MediaUpdate update)
     {
         if (update.Media is not { Season: not 0 } media || media is not ({ Kind: MediaKind.Movie } or { Kind: MediaKind.Episode, Episode: not null }))
         {
+            bool stopped;
+
             lock (_gate)
+            {
                 _counted.Remove(update.SourceId);
+                stopped = _playing.Remove(update.SourceId);
+            }
+
+            if (stopped)
+                Changed?.Invoke();
 
             return ValueTask.CompletedTask;
         }
+
+        MediaUpdate? before;
+
+        lock (_gate)
+        {
+            before = _playing.GetValueOrDefault(update.SourceId);
+            _playing[update.SourceId] = update;
+        }
+
+        if (before?.Media is not { } last || (last.Title, last.Season, last.Episode, last.State) != (media.Title, media.Season, media.Episode, media.State))
+            Changed?.Invoke();
 
         if (media is not { Position: { } position, Duration: { } duration } || duration <= TimeSpan.Zero || position / duration * 100 < WatchedPercent)
             return ValueTask.CompletedTask;
@@ -44,14 +133,14 @@ public sealed class WatchlistService(WatchStore store, TimeProvider? time = null
 
         lock (_gate)
         {
-            if (_counted.TryGetValue(update.SourceId, out var last) && last == counted)
+            if (_counted.TryGetValue(update.SourceId, out var previous) && previous == counted)
                 return ValueTask.CompletedTask;
 
             _counted[update.SourceId] = counted;
         }
 
         store.Add(Watched(media, update.SourceId));
-        Changed?.Invoke();
+        Invalidate();
 
         return ValueTask.CompletedTask;
     }
@@ -63,7 +152,11 @@ public sealed class WatchlistService(WatchStore store, TimeProvider? time = null
     private void Register(string pluginId, IWatchSite site)
     {
         ImmutableInterlocked.AddOrUpdate(ref _sites, pluginId, site, (_, _) => site);
-        Changed?.Invoke();
+
+        lock (_gate)
+            _unread.Add(pluginId);
+
+        Invalidate();
     }
 
     private void Remove(string pluginId, IWatchSite site)
@@ -78,8 +171,99 @@ public sealed class WatchlistService(WatchStore store, TimeProvider? time = null
         store.SetOutcome(store.Add(Watched(media, "")), pluginId, report.Outcome);
         _log.Info($"'{media.Title}' season {media.Season?.ToString() ?? "-"} episode {media.Episode?.ToString() ?? "-"} on {pluginId}: {report.Outcome}" +
                   $"{(report.Message is null ? "" : $" ({report.Message})")}.");
+
+        if (report.Entry is { } synced)
+            Keep(pluginId, synced);
+
+        Invalidate();
+    }
+
+    private async Task ReadAsync(bool force)
+    {
+        var now = _time.GetUtcNow();
+        KeyValuePair<string, IWatchSite>[] due;
+
+        lock (_gate)
+            due = [.. _sites.Where(site => force || _unread.Contains(site.Key) || !store.Lists.TryGetValue(site.Key, out var list) || now - list.ReadAt > FreshFor)];
+
+        if (due.Length > 0)
+            Changed?.Invoke();
+
+        try
+        {
+            await Task.WhenAll(due.Select(site => ReadAsync(site.Key, site.Value)));
+            await LoadAirAsync([.. Shows.Where(show => show.Status == WatchStatus.Watching)]);
+        }
+        finally
+        {
+            lock (_gate)
+                _reading = null;
+
+            Changed?.Invoke();
+        }
+    }
+
+    private async Task ReadAsync(string siteId, IWatchSite site)
+    {
+        lock (_gate)
+            _keptWhileReading[siteId] = [];
+
+        try
+        {
+            var entries = await site.ReadAsync(CancellationToken.None);
+
+            lock (_gate)
+            {
+                if (_sites.GetValueOrDefault(siteId) != site)
+                    return;
+
+                store.SetList(siteId, _keptWhileReading[siteId].Aggregate(new SiteList(_time.GetUtcNow(), entries), With));
+                _unread.Remove(siteId);
+            }
+
+            Invalidate();
+        }
+        catch (Exception exception)
+        {
+            _log.Warn($"Couldn't read the list on {site.Name}; keeping the last one.", exception);
+        }
+        finally
+        {
+            lock (_gate)
+                _keptWhileReading.Remove(siteId);
+        }
+    }
+
+    private void Keep(string siteId, SiteEntry entry)
+    {
+        lock (_gate)
+        {
+            store.SetList(siteId, With(store.Lists.GetValueOrDefault(siteId) ?? new SiteList(DateTimeOffset.MinValue, []), entry));
+
+            if (_keptWhileReading.TryGetValue(siteId, out var kept))
+                kept.Add(entry);
+        }
+    }
+
+    private static SiteList With(SiteList list, SiteEntry entry) =>
+        list with { Entries = [.. list.Entries.Where(known => known.Id != entry.Id), entry] };
+
+    private void Invalidate()
+    {
+        lock (_gate)
+            _shows = null;
+
         Changed?.Invoke();
     }
+
+    private bool IsMissing(Show show, string siteId) =>
+        _sites.TryGetValue(siteId, out var site) && site.AnimeOnly && !show.Sites.ContainsKey(siteId) &&
+        LastOutcome(show, siteId) == SyncOutcome.NoMatch &&
+        (show.IsAnime || show.Sites.Keys.Any(other => _sites.TryGetValue(other, out var known) && known.AnimeOnly)) &&
+        !show.Keys.Any(key => store.Pick(key, siteId) is not null);
+
+    private static SyncOutcome? LastOutcome(Show show, string siteId) =>
+        show.History.FirstOrDefault(episode => episode.Sites.ContainsKey(siteId))?.Sites[siteId];
 
     private string? PickFor(string pluginId, NowPlaying media)
     {
