@@ -217,7 +217,7 @@ public static class WatchRows
     {
         query = query.Trim();
         var shows = context.Shows.SelectMany(show => show.History.Select(episode => (episode, show))).DistinctBy(seen => seen.episode, ReferenceEqualityComparer.Instance)
-            .ToDictionary(seen => seen.episode, seen => seen.show, ReferenceEqualityComparer.Instance);
+            .ToDictionary<(WatchedEpisode Episode, Show Show), WatchedEpisode, Show>(seen => seen.Episode, seen => seen.Show, ReferenceEqualityComparer.Instance);
         var items = new List<WatchItem>();
 
         foreach (var day in history.Where(shows.ContainsKey).Select(episode => (Episode: episode, Show: shows[episode]))
@@ -433,9 +433,11 @@ public static class Posters
 
         var image = new BitmapImage();
         image.BeginInit();
+        image.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
         image.DecodePixelWidth = width;
         image.UriSource = uri;
         image.EndInit();
+        image.DownloadFailed += (_, _) => Known.Remove((url, width));
 
         return Known[(url, width)] = image;
     }
