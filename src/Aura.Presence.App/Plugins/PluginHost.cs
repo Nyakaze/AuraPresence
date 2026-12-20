@@ -47,7 +47,8 @@ public sealed class PluginHost : IAsyncDisposable
     {
         _arbiter = arbiter;
         _settings = settings;
-        _watchlist = watchlist ?? new WatchlistService();
+        _watchlist = watchlist ?? new WatchlistService(new WatchStore(AppPaths.DataRoot));
+        _mediaBus.Subscribe(_watchlist.SeeAsync);
     }
 
     public event Action? Changed;

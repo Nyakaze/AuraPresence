@@ -30,7 +30,7 @@ public sealed class MediaBus
         }
     }
 
-    private IDisposable Subscribe(Func<MediaUpdate, ValueTask> handler)
+    public IDisposable Subscribe(Func<MediaUpdate, ValueTask> handler)
     {
         lock (_gate)
             _handlers = [.. _handlers, handler];
