@@ -16,8 +16,36 @@ public sealed class AniListException(string message, int status) : Exception(mes
 
 public sealed record AniListEntry(int MediaId, string Title, int? Episodes, int? Progress, string? Status);
 
+public sealed record AniListListed(AniListEntry Entry, int? MalId, string? Romaji, string? English, string? Format, int? Year, string? Cover, DateTimeOffset? ChangedAt)
+{
+    public AniListListed With(int? progress, string? status) => this with { Entry = Entry with { Progress = progress, Status = status }, ChangedAt = DateTimeOffset.UtcNow };
+}
+
 public sealed class AniListAccount(HttpClient http, string token)
 {
+    private const string ListedFields = "id idMal format episodes seasonYear title { romaji english } coverImage { large }";
+
+    private const string ListQuery = $$"""
+        query ($userId: Int, $chunk: Int) {
+          MediaListCollection(userId: $userId, type: ANIME, chunk: $chunk, perChunk: 500) {
+            hasNextChunk
+            lists { entries { progress status updatedAt media { {{ListedFields}} } } }
+          }
+        }
+        """;
+
+    private const string ListedSearchQuery = $$"""
+        query ($search: String) {
+          Page(perPage: 10) { media(search: $search, type: ANIME) { {{ListedFields}} mediaListEntry { progress status updatedAt } } }
+        }
+        """;
+
+    private const string ListedQuery = $$"""
+        query ($id: Int) {
+          Media(id: $id, type: ANIME) { {{ListedFields}} mediaListEntry { progress status updatedAt } }
+        }
+        """;
+
     private const string ViewerQuery = "query { Viewer { id name } }";
 
     private const string MediaQuery = """
@@ -61,6 +89,70 @@ public sealed class AniListAccount(HttpClient http, string token)
     public Task SaveProgressAsync(int mediaId, int progress, string status, CancellationToken cancellationToken = default) =>
         AniListGraphQl.QueryAsync(http, SaveMutation,
             new JsonObject { ["mediaId"] = mediaId, ["progress"] = progress, ["status"] = status }, token, cancellationToken);
+
+    public async Task<IReadOnlyList<AniListListed>> ListAsync(int userId, CancellationToken cancellationToken = default)
+    {
+        var found = new Dictionary<int, AniListListed>();
+
+        for (var chunk = 1; ; chunk++)
+        {
+            var data = await AniListGraphQl.QueryAsync(http, ListQuery, new JsonObject { ["userId"] = userId, ["chunk"] = chunk }, token, cancellationToken);
+            var collection = data.GetProperty("MediaListCollection");
+
+            foreach (var entry in collection.GetProperty("lists").EnumerateArray().SelectMany(list => list.GetProperty("entries").EnumerateArray()))
+            {
+                var listed = ToListed(entry.GetProperty("media"), entry);
+                found.TryAdd(listed.Entry.MediaId, listed);
+            }
+
+            if (collection.GetProperty("hasNextChunk").ValueKind is not JsonValueKind.True)
+                return [.. found.Values];
+        }
+    }
+
+    public async Task<IReadOnlyList<AniListListed>> SearchAsync(string text, CancellationToken cancellationToken = default)
+    {
+        var data = await AniListGraphQl.QueryAsync(http, ListedSearchQuery, new JsonObject { ["search"] = text }, token, cancellationToken);
+
+        return [.. data.GetProperty("Page").GetProperty("media").EnumerateArray().Select(media => ToListed(media, media.GetProperty("mediaListEntry")))];
+    }
+
+    public async Task<AniListListed?> FindAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var data = await AniListGraphQl.QueryAsync(http, ListedQuery, new JsonObject { ["id"] = id }, token, cancellationToken);
+
+        return data.GetProperty("Media") is { ValueKind: JsonValueKind.Object } media ? ToListed(media, media.GetProperty("mediaListEntry")) : null;
+    }
+
+    public async Task<(int? Progress, string? Status)> SaveAsync(int mediaId, int? progress, string? status, CancellationToken cancellationToken = default)
+    {
+        var variables = new JsonObject { ["mediaId"] = mediaId };
+
+        if (progress is { } at)
+            variables["progress"] = at;
+
+        if (status is not null)
+            variables["status"] = status;
+
+        var saved = (await AniListGraphQl.QueryAsync(http, SaveMutation, variables, token, cancellationToken)).GetProperty("SaveMediaListEntry");
+
+        return (AniListGraphQl.Number(saved, "progress"), AniListGraphQl.Text(saved, "status"));
+    }
+
+    private static AniListListed ToListed(JsonElement media, JsonElement entry)
+    {
+        var titles = media.GetProperty("title");
+        var id = media.GetProperty("id").GetInt32();
+        var (romaji, english) = (AniListGraphQl.Text(titles, "romaji"), AniListGraphQl.Text(titles, "english"));
+        var listed = entry.ValueKind is JsonValueKind.Object;
+
+        return new AniListListed(
+            new AniListEntry(id, english ?? romaji ?? id.ToString(), AniListGraphQl.Number(media, "episodes"),
+                listed ? AniListGraphQl.Number(entry, "progress") : null, listed ? AniListGraphQl.Text(entry, "status") : null),
+            AniListGraphQl.Number(media, "idMal"), romaji, english, AniListGraphQl.Text(media, "format"), AniListGraphQl.Number(media, "seasonYear"),
+            AniListGraphQl.Text(media.GetProperty("coverImage"), "large"),
+            listed && AniListGraphQl.Number(entry, "updatedAt") is > 0 and var at ? DateTimeOffset.FromUnixTimeSeconds(at) : null);
+    }
 }
 
 internal static class AniListGraphQl
