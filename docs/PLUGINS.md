@@ -194,6 +194,33 @@ _subscription = context.Media.Subscribe(update => OnMediaAsync(update));
 - Handlers get every update from every source, your own included (`update.SourceId` is the publisher's `Id`). They run one after another, so return quickly and move slow work, such as a web request, to the background.
 - A plugin that never sets a status returns `false` from `ShowsActivity`. The window then lists it under Helpers.
 
+### Watchlist sites
+
+Since Aura 1.5. A plugin that syncs to a site with a watchlist can add that list to Aura's Watchlist tab. It registers an `IWatchSite` and reports what its automatic syncs did. Aura joins the lists of all sites into shows, keeps the history and draws the page.
+
+```csharp
+_site = context.Watchlist.Register(new AcmeSite(account));
+
+context.Watchlist.Report(new SyncReport(media, SyncOutcome.Synced, entry));
+```
+
+| `IWatchSite` member | |
+|---|---|
+| `Name` | The site's name, as the page shows it. |
+| `AnimeOnly` | `true` if the site has only anime. Other shows are then never sent to it. |
+| `WatchedPercent` | How much of an episode has to play before it counts as watched. Aura uses the lowest of all sites, or 80 without any. |
+| `ReadAsync` | The whole list. Aura calls it when the page opens and the last read is older than 5 minutes, never on a timer. It must not change anything on the site. |
+| `SearchAsync` | Shows on the site that match a text, for picking a match by hand. They need not be on the user's list: leave `Status` empty for those. |
+| `FindAsync` | The entry for what played, or `null`. Aura calls it when a show isn't on the site's list yet. |
+| `SaveAsync` | Sends one change and returns the entry as the site has it afterwards. Throw if it failed. |
+
+- Register when syncing starts, and dispose the registration in `StopAsync` and when the site rejects the sign-in.
+- Put every ID the site gives you in `SiteEntry.Ids`, under `MediaIdKeys`. Aura joins the same show across sites by these, and by title only when they don't disagree.
+- `SiteChange` holds only what changes. `Progress` is the new episode count, and `Watched` lists the episodes it adds, for sites that save single episodes. Never lower the progress on the site.
+- For anime, `EpisodeRef.Season` is `null`, because each season is an entry of its own.
+- Before your plugin looks up a show, ask `context.Watchlist.PickFor(media)`. It returns the entry's `Id` if the user picked a match by hand.
+- Report every automatic sync once it is decided: `Synced`, `AlreadyThere`, `Skipped` (your plugin's settings rule it out), `NoMatch` or `Failed`.
+
 ### Browser pages
 
 A plugin for a website reads it through `context.Browser`, which talks to the Aura browser extension (Chrome, Edge and other Chromium browsers). The extension only supplies data; everything about the site lives in your plugin.
@@ -213,7 +240,7 @@ Aura ships these libraries and shares them with plugins. Reference them the same
 
 | Library | What it does |
 |---|---|
-| `Aura.Presence.Services.AniList` | `AniListClient` looks anime up by title or MyAnimeList ID. `AniListAccount` reads and saves a signed-in user's list progress. |
+| `Aura.Presence.Services.AniList` | `AniListClient` looks anime up by title or MyAnimeList ID. `AniListAccount` reads a signed-in user's list and saves progress and status. |
 | `Aura.Presence.Services.Cinemeta` | `CinemetaClient` looks movies and shows up by title (IMDb ID, poster) and finds episode titles. |
 | `Aura.Presence.Services.Chromium` | `LocalStorageReader` reads a Chromium or WebView2 app's localStorage from disk. |
 
