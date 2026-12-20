@@ -20,6 +20,9 @@ await PlaybackCounts();
 ListsBecomeShows();
 await AirDatesCount();
 await ListsAreRead();
+await ChangesWait();
+await ChangesFitEachSite();
+await FailuresCanBeFixed();
 Directory.Delete(Folders.Root, recursive: true);
 Console.WriteLine("All watchlist checks passed.");
 
@@ -58,14 +61,14 @@ static void HistorySurvives()
     var store = new WatchStore(folder);
     var now = new DateTimeOffset(2026, 12, 20, 15, 0, 0, TimeSpan.Zero);
     var key = TitleKey.Of("Sword", 2);
-    var first = store.Add(Watched("Sword", 2, 9, now));
-    store.Add(Watched("Sword Season 2", 2, 9, now.AddHours(11)));
+    var first = store.Add([Watched("Sword", 2, 9, now)]);
+    store.Add([Watched("Sword Season 2", 2, 9, now.AddHours(11))]);
     Check(store.History.Count == 1, "the same episode within 12 hours is one entry");
     store.SetOutcome(first, "check-site", SyncOutcome.Synced);
     Check(new WatchStore(folder).History.Single().Sites["check-site"] == SyncOutcome.Synced, "the history survives a restart");
-    new WatchStore(folder).Add(Watched("Sword", 2, 9, now.AddMinutes(5)));
+    new WatchStore(folder).Add([Watched("Sword", 2, 9, now.AddMinutes(5))]);
     Check(new WatchStore(folder).History.Count == 1, "finishing it again after a restart adds nothing");
-    store.Add(Watched("Sword", 2, 9, now.AddHours(13)));
+    store.Add([Watched("Sword", 2, 9, now.AddHours(13))]);
     Check(store.History.Count == 2 && store.History[0].At > store.History[1].At, "watching it again later is a new entry, newest first");
     store.SetPick(key, "check-site", "42");
     store.Dismiss(key, "other-site");
@@ -82,14 +85,14 @@ static void HistorySurvives()
     File.WriteAllText(file, "{\"History\": [{");
     var damaged = new WatchStore(folder);
     Check(damaged.History.Count == 0 && File.Exists(brokenFile), "a damaged file is kept aside");
-    damaged.Add(Watched("Sword", 2, 10, now));
+    damaged.Add([Watched("Sword", 2, 10, now)]);
     Check(new WatchStore(folder).History.Count == 1, "and a new one starts");
 
     var before = File.ReadAllText(file);
     using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
         damaged = new WatchStore(folder);
 
-    damaged.Add(Watched("Sword", 2, 11, now));
+    damaged.Add([Watched("Sword", 2, 11, now)]);
     Check(File.ReadAllText(file) == before, "a file that couldn't be read is never overwritten");
 }
 
@@ -342,6 +345,140 @@ static async Task ListsAreRead()
     Check(service.Playing is null, "nothing plays once the player stops");
 }
 
+static SiteEntry AnimeEntry(string id, string title, int progress, int? episodes = 12) =>
+    Entry(id, title, progress) with { IsAnime = true, Episodes = episodes };
+
+static (WatchlistService Service, FakeTime Time, WatchStore Store) Service(params (string Id, FakeSite Site)[] sites)
+{
+    var time = new FakeTime();
+    var store = new WatchStore(NewFolder());
+    var service = new WatchlistService(store, time: time);
+
+    foreach (var (id, site) in sites)
+    {
+        service.For(id).Register(site);
+        store.SetList(id, new SiteList(time.GetUtcNow(), [.. site.Entries]));
+    }
+
+    return (service, time, store);
+}
+
+static async Task ChangesWait()
+{
+    var site = new FakeSite { Entries = [AnimeEntry("1", "Sword", 9), AnimeEntry("2", "Bow", 3)] };
+    var (service, time, store) = Service(("a", site));
+    Show Sword() => service.Shows.Single(show => show.Title == "Sword");
+
+    service.MarkWatched(Sword(), new EpisodeRef(null, 10));
+    Check(site.Saved.Count == 0 && Sword().Progress == 10 && Sword().Next?.Number == 11, "a change shows at once and isn't sent yet");
+    Check(service.Pending is { Text: "Episode 10 marked on Check Site" }, "the message says what was done");
+    service.Undo();
+    await service.FlushAsync();
+    Check(site.Saved.Count == 0 && Sword().Progress == 9 && store.History.Count == 0, "undo sends nothing and restores the show");
+
+    service.MarkWatched(Sword(), new EpisodeRef(null, 10));
+    time.Advance(TimeSpan.FromSeconds(5));
+    Check(service.Pending is not null, "it can be undone for 6 seconds");
+    time.Advance(TimeSpan.FromSeconds(1));
+    Check(service.Pending is null, "then no longer");
+    await service.FlushAsync();
+    Check(site.Saved.Single().Change is { Progress: 10, Status: null }, "it is sent after 6 seconds");
+    Check(store.History.Single() is { Episode: 10, Source: WatchlistService.ByHand, Sites: var sites } && sites["a"] == SyncOutcome.Synced, "the history says it was marked by hand");
+
+    service.MarkWatched(Sword(), new EpisodeRef(null, 11));
+    service.SetStatus(service.Shows.Single(show => show.Title == "Bow"), WatchStatus.Paused);
+    Check(Sword().Progress == 11, "both changes show");
+    await service.FlushAsync();
+    Check(site.Saved.Count == 3 && site.Saved[1].Change.Progress == 11 && site.Saved[2].Change is { Status: WatchStatus.Paused, Progress: null }, "the next change sends the waiting one first");
+
+    service.MarkWatched(Sword(), new EpisodeRef(null, 12));
+    await service.FlushAsync();
+    Check(site.Saved[^1].Change.Status == WatchStatus.Completed, "the last episode completes a finished show");
+
+    site.Answer = (entry, _) => entry with { Status = WatchStatus.Watching };
+    service.SetStatus(service.Shows.Single(show => show.Title == "Bow"), WatchStatus.Completed);
+    Check(service.Shows.Single(show => show.Title == "Bow") is { Status: WatchStatus.Completed, Progress: 12 }, "completed means every episode");
+    await service.FlushAsync();
+    Check(site.Saved[^1].Change is { Status: WatchStatus.Completed, Progress: 12 } && service.Shows.Single(show => show.Title == "Bow").Status == WatchStatus.Watching, "the site's answer wins over what was sent");
+    await service.FlushAsync();
+    Check(site.Saved.Count == 5, "nothing is sent twice");
+}
+
+static async Task ChangesFitEachSite()
+{
+    var ahead = new FakeSite(animeOnly: true) { Entries = [AnimeEntry("1", "Sword", 11)] };
+    var behind = new FakeSite(animeOnly: true) { Entries = [AnimeEntry("11", "Sword", 7) with { Status = WatchStatus.Planning }] };
+    var missing = new FakeSite(animeOnly: true) { Found = AnimeEntry("21", "Ken", 0) with { Status = null } };
+    var unknown = new FakeSite(animeOnly: true);
+    var (service, _, store) = Service(("a", ahead), ("b", behind), ("c", missing), ("d", unknown));
+    service.MarkWatched(service.Shows[0] with { Progress = 9 }, new EpisodeRef(null, 10));
+    await service.FlushAsync();
+    Check(ahead.Saved.Count == 0, "a site that is ahead isn't moved back");
+    Check(behind.Saved.Single().Change.Watched.Select(episode => episode.Number).SequenceEqual([8, 9, 10]), "a site that is behind gets what it misses");
+    Check(behind.Saved.Single().Change.Status == WatchStatus.Watching, "a planned show becomes Watching");
+    Check(missing.Saved.Single().Change is { Progress: 10, Status: WatchStatus.Watching }, "a site without the show gets it added");
+    Check(store.History[0].Sites["d"] == SyncOutcome.NoMatch && store.History[0].Sites["a"] == SyncOutcome.AlreadyThere, "every site's result is kept");
+
+    var tv = new FakeSite { Entries = [Entry("9", "Dexter", 11) with { LastWatched = new(2, 1), Next = new(2, 2) }] };
+    var animeSite = new FakeSite(animeOnly: true) { Found = AnimeEntry("5", "Dexter", 0) };
+    (service, _, store) = Service(("a", animeSite), ("c", tv));
+    service.MarkWatched(service.Shows[0], new EpisodeRef(2, 3));
+    Check(service.Shows[0] is { Progress: 13, LastWatched: { Season: 2, Number: 3 }, Next: null }, "a TV show moves on");
+    await service.FlushAsync();
+    Check(animeSite.Saved.Count == 0, "a TV show doesn't go to an anime site");
+    Check(tv.Saved.Single().Change.Watched.SequenceEqual([new(2, 2), new(2, 3)]), "a TV episode is sent with its season");
+    Check(store.History.Select(episode => episode.Episode).SequenceEqual([3, 2]), "each episode marked by hand is in the history");
+}
+
+static async Task FailuresCanBeFixed()
+{
+    var first = new FakeSite(animeOnly: true) { Entries = [AnimeEntry("1", "Sword", 9)], Error = new HttpRequestException("offline") };
+    var second = new FakeSite(animeOnly: true) { Entries = [AnimeEntry("11", "Sword", 9)] };
+    var (service, _, store) = Service(("a", first), ("b", second));
+    service.MarkWatched(service.Shows[0], new EpisodeRef(null, 10));
+    await service.FlushAsync();
+    Check(second.Saved.Count == 1 && service.Shows[0].History[0].Sites["a"] == SyncOutcome.Failed, "one failing site doesn't stop the other");
+    Check(service.NeedsAttention(service.Shows[0], "a") && !service.NeedsAttention(service.Shows[0], "b"), "only that site is marked");
+    first.Error = null;
+    await service.RetryAsync(service.Shows[0], "a");
+    Check(first.Saved.Single().Change.Progress == 10 && second.Saved.Count == 1 && !service.NeedsAttention(service.Shows[0], "a"), "trying again sends it to that site only");
+
+    first.Error = new HttpRequestException("offline");
+    service.SetStatus(service.Shows[0], WatchStatus.Dropped);
+    await service.FlushAsync();
+    Check(service.NeedsAttention(service.Shows[0], "a") && first.Saved.Count == 1, "a status that didn't arrive is marked too");
+    first.Error = null;
+    await service.RetryAsync(service.Shows[0], "a");
+    Check(first.Saved[^1].Change.Status == WatchStatus.Dropped && !service.NeedsAttention(service.Shows[0], "a"), "and can be sent again");
+
+    service.MarkWatched(service.Shows[0], new EpisodeRef(null, 11));
+    service.Remove("a");
+    await service.FlushAsync();
+    service.For("a").Register(first);
+    Check(service.Shows[0].History[0].Sites["a"] == SyncOutcome.Failed && second.Saved[^1].Change.Progress == 11, "a site whose plugin was turned off counts as failed");
+
+    var paused = new FakeSite(animeOnly: true) { Entries = [AnimeEntry("1", "Sword", 9) with { Status = WatchStatus.Paused }] };
+    var late = new FakeSite(animeOnly: true) { Entries = [AnimeEntry("11", "Sword", 7) with { Status = WatchStatus.Paused }] };
+    (service, _, store) = Service(("a", paused), ("b", late));
+    await service.RetryAsync(service.Shows[0], "b");
+    Check(late.Saved.Single().Change is { Progress: 9, Status: null } && service.Shows[0].Status == WatchStatus.Paused, "catching up leaves a paused show paused");
+
+    var known = new FakeSite(animeOnly: true) { Entries = [AnimeEntry("1", "Sword", 9)] };
+    var lost = new FakeSite(animeOnly: true);
+    (service, _, store) = Service(("a", known), ("b", lost));
+    var media = new NowPlaying { Title = "Sword", Kind = MediaKind.Episode, Season = 1, Episode = 9 };
+    service.For("b").Report(new SyncReport(media, SyncOutcome.NoMatch));
+    service.Pick(service.Notices.Single().Show, "b", AnimeEntry("42", "Ken", 0) with { Status = null });
+    Check(service.Shows.Single().Sites.Count == 2 && service.Notices.Count == 0, "a picked match shows at once");
+    service.Undo();
+    Check(service.For("b").PickFor(media) is null && service.Notices.Count == 1, "undoing a pick brings the notice back");
+    service.Pick(service.Notices.Single().Show, "b", AnimeEntry("42", "Ken", 0) with { Status = null });
+    await service.FlushAsync();
+    Check(service.Notices.Count == 0 && service.For("b").PickFor(media) == "42", "a pick ends the notice and is remembered");
+    Check(lost.Saved.Single() is { Entry.Id: "42", Change: { Progress: 9, Status: WatchStatus.Watching } } && known.Saved.Count == 0, "the picked show catches up, the other site is left alone");
+    Check(service.Shows.Single().Sites["b"].Progress == 9 && !service.NeedsAttention(service.Shows.Single(), "b"), "and is one show from then on");
+}
+
 static WatchedEpisode Watched(string title, int? season, int? episode, DateTimeOffset at) =>
     new(title, season, episode, null, MediaKind.Episode, false, new Dictionary<string, string>(), null, "check-video", at);
 
@@ -399,6 +536,8 @@ sealed class FakeSite(string name = "Check Site", bool animeOnly = false, int pe
 
     public Action? WhileReading { get; set; }
 
+    public Func<SiteEntry, SiteChange, SiteEntry>? Answer { get; set; }
+
     public Task<IReadOnlyList<SiteEntry>> ReadAsync(CancellationToken cancellationToken)
     {
         Reads++;
@@ -417,7 +556,7 @@ sealed class FakeSite(string name = "Check Site", bool animeOnly = false, int pe
             return Task.FromException<SiteEntry>(Error);
 
         Saved.Add((entry, change));
-        return Task.FromResult(entry with { Status = change.Status ?? entry.Status, Progress = change.Progress ?? entry.Progress });
+        return Task.FromResult(Answer is { } answer ? answer(entry, change) : entry with { Status = change.Status ?? entry.Status, Progress = change.Progress ?? entry.Progress });
     }
 }
 

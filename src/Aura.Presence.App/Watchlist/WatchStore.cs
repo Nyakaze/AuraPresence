@@ -63,36 +63,33 @@ public sealed class WatchStore
         }
     }
 
-    public WatchedEpisode Add(WatchedEpisode episode)
+    public IReadOnlyList<WatchedEpisode> Add(IReadOnlyList<WatchedEpisode> episodes)
     {
+        if (episodes.Count == 0)
+            return [];
+
         lock (_gate)
         {
-            if (_history.FirstOrDefault(seen => (episode.At - seen.At).Duration() <= SameWatch && IsSame(seen, episode)) is not { } existing)
-            {
-                _history = [.. _history.Prepend(episode).OrderByDescending(seen => seen.At)];
-                Save();
-                return episode;
-            }
+            var history = _history.ToList();
+            var kept = episodes.Select(episode => Add(history, episode)).ToList();
+            _history = [.. history.OrderByDescending(seen => seen.At)];
+            Save();
 
-            var known = existing with
-            {
-                Ids = Merge(existing.Ids, episode.Ids),
-                IsAnime = existing.IsAnime || episode.IsAnime,
-                PosterUrl = existing.PosterUrl ?? episode.PosterUrl,
-                EpisodeTitle = existing.EpisodeTitle ?? episode.EpisodeTitle,
-                Source = existing.Source.Length > 0 ? existing.Source : episode.Source
-            };
-
-            return Replace(existing, known);
+            return kept;
         }
     }
 
-    public void SetOutcome(WatchedEpisode episode, string siteId, SyncOutcome outcome)
+    public void SetOutcome(IReadOnlyList<WatchedEpisode> episodes, string siteId, SyncOutcome outcome)
     {
+        if (episodes.Count == 0)
+            return;
+
         lock (_gate)
         {
-            if (_history.FirstOrDefault(seen => seen.At == episode.At && IsSame(seen, episode)) is { } existing)
-                Replace(existing, existing with { Sites = new Dictionary<string, SyncOutcome>(existing.Sites) { [siteId] = outcome } });
+            _history = [.. _history.Select(seen => episodes.Any(episode => seen.At == episode.At && IsSame(seen, episode))
+                ? seen with { Sites = new Dictionary<string, SyncOutcome>(seen.Sites) { [siteId] = outcome } }
+                : seen)];
+            Save();
         }
     }
 
@@ -153,12 +150,26 @@ public sealed class WatchStore
         return merged;
     }
 
-    private WatchedEpisode Replace(WatchedEpisode existing, WatchedEpisode changed)
+    private static WatchedEpisode Add(List<WatchedEpisode> history, WatchedEpisode episode)
     {
-        _history = [.. _history.Select(seen => ReferenceEquals(seen, existing) ? changed : seen)];
-        Save();
+        var index = history.FindIndex(seen => (episode.At - seen.At).Duration() <= SameWatch && IsSame(seen, episode));
 
-        return changed;
+        if (index < 0)
+        {
+            history.Insert(0, episode);
+            return episode;
+        }
+
+        var existing = history[index];
+
+        return history[index] = existing with
+        {
+            Ids = Merge(existing.Ids, episode.Ids),
+            IsAnime = existing.IsAnime || episode.IsAnime,
+            PosterUrl = existing.PosterUrl ?? episode.PosterUrl,
+            EpisodeTitle = existing.EpisodeTitle ?? episode.EpisodeTitle,
+            Source = existing.Source.Length > 0 ? existing.Source : episode.Source
+        };
     }
 
     private void Save() => Write(_file, new Saved([.. _history], _picks, _dismissed));

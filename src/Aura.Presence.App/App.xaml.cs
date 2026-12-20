@@ -8,7 +8,10 @@ using Aura.Presence.App.Output;
 using Aura.Presence.App.Plugins;
 using Aura.Presence.App.Tray;
 using Aura.Presence.App.Ui;
+using Aura.Presence.App.Watchlist;
 using Aura.Presence.Sdk;
+using Aura.Presence.Services.AniList;
+using Aura.Presence.Services.Cinemeta;
 using Crovus.RichPresence;
 using Microsoft.Win32.SafeHandles;
 
@@ -47,6 +50,8 @@ public partial class App : Application
     public IPresenceOutput Output { get; private set; } = null!;
 
     public PluginHost Host { get; private set; } = null!;
+
+    public WatchlistService Watchlist { get; private set; } = null!;
 
     public Marketplace Market { get; private set; } = null!;
 
@@ -270,7 +275,8 @@ public partial class App : Application
         Arbiter.SetOneAtATime(_settings.Get(OneAtATimeSetting, false));
         _hiddenGames = new(_settings.Get<string[]>(HiddenGamesSetting, []), StringComparer.OrdinalIgnoreCase);
         Output = new DiscordPresenceOutput();
-        Host = new PluginHost(Arbiter, _settings);
+        Watchlist = new WatchlistService(new WatchStore(AppPaths.DataRoot), new AirDates(new AniListClient(), new CinemetaClient()));
+        Host = new PluginHost(Arbiter, _settings, Watchlist);
         Market = new Marketplace(_settings);
 
         _openSignal = new EventWaitHandle(false, EventResetMode.AutoReset, OpenSignalName);
@@ -295,6 +301,7 @@ public partial class App : Application
             QueueRefresh();
         };
         Host.Changed += QueueRefresh;
+        Watchlist.Changed += QueueRefresh;
         Host.Changed += UpdateGameRules;
         BrowserBridge.Shared.Changed += QueueRefresh;
 
@@ -634,6 +641,16 @@ public partial class App : Application
         _window?.Close();
         _tray?.Dispose();
         _tray = null;
+
+        try
+        {
+            await Watchlist.FlushAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+            _log.Warn("The last watchlist change didn't finish before Aura closed.");
+        }
+
         await Host.DisposeAsync();
         await Output.DisposeAsync();
         _log.Info(restart ? "Aura is restarting." : "Aura stopped.");

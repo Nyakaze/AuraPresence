@@ -5,7 +5,7 @@ namespace Aura.Presence.App.Watchlist;
 
 public sealed record SyncNotice(Show Show, string SiteId, int? Episode);
 
-public sealed class WatchlistService(WatchStore store, AirDates? air = null, TimeProvider? time = null)
+public sealed partial class WatchlistService(WatchStore store, AirDates? air = null, TimeProvider? time = null)
 {
     private const int DefaultPercent = 80;
 
@@ -33,7 +33,7 @@ public sealed class WatchlistService(WatchStore store, AirDates? air = null, Tim
         get
         {
             lock (_gate)
-                return _shows ??= ShowMerger.Merge(store.Lists.Where(list => _sites.ContainsKey(list.Key)).ToDictionary(), store.History, store.Pick);
+                return _shows ??= Current();
         }
     }
 
@@ -79,7 +79,7 @@ public sealed class WatchlistService(WatchStore store, AirDates? air = null, Tim
     }
 
     public bool NeedsAttention(Show show, string siteId) =>
-        IsMissing(show, siteId) || (LastOutcome(show, siteId) == SyncOutcome.Failed && !(show.Sites.GetValueOrDefault(siteId)?.Progress >= show.Progress));
+        IsMissing(show, siteId) || HasUnsentStatus(show, siteId) || (LastOutcome(show, siteId) == SyncOutcome.Failed && !(show.Sites.GetValueOrDefault(siteId)?.Progress >= show.Progress));
 
     public void Dismiss(SyncNotice notice)
     {
@@ -139,7 +139,7 @@ public sealed class WatchlistService(WatchStore store, AirDates? air = null, Tim
             _counted[update.SourceId] = counted;
         }
 
-        store.Add(Watched(media, update.SourceId));
+        store.Add([Watched(media, update.SourceId)]);
         Invalidate();
 
         return ValueTask.CompletedTask;
@@ -168,7 +168,7 @@ public sealed class WatchlistService(WatchStore store, AirDates? air = null, Tim
     private void Report(string pluginId, SyncReport report)
     {
         var media = report.Entry is { } entry ? report.Media with { Ids = entry.Ids.Concat(report.Media.Ids).DistinctBy(id => id.Key).ToDictionary() } : report.Media;
-        store.SetOutcome(store.Add(Watched(media, "")), pluginId, report.Outcome);
+        store.SetOutcome(store.Add([Watched(media, "")]), pluginId, report.Outcome);
         _log.Info($"'{media.Title}' season {media.Season?.ToString() ?? "-"} episode {media.Episode?.ToString() ?? "-"} on {pluginId}: {report.Outcome}" +
                   $"{(report.Message is null ? "" : $" ({report.Message})")}.");
 
@@ -176,6 +176,14 @@ public sealed class WatchlistService(WatchStore store, AirDates? air = null, Tim
             Keep(pluginId, synced);
 
         Invalidate();
+    }
+
+    private IReadOnlyList<Show> Current()
+    {
+        var shows = ShowMerger.Merge(store.Lists.Where(list => _sites.ContainsKey(list.Key)).ToDictionary(), store.History, store.Pick);
+
+        return _unfinished.Concat(_waiting is null ? [] : [_waiting]).Aggregate(shows, (current, change) =>
+            [.. current.Select(show => IsSame(show, change.Show) ? Apply(show, change, AirOf(show)) : show)]);
     }
 
     private async Task ReadAsync(bool force)
@@ -261,6 +269,12 @@ public sealed class WatchlistService(WatchStore store, AirDates? air = null, Tim
         LastOutcome(show, siteId) == SyncOutcome.NoMatch &&
         (show.IsAnime || show.Sites.Keys.Any(other => _sites.TryGetValue(other, out var known) && known.AnimeOnly)) &&
         !show.Keys.Any(key => store.Pick(key, siteId) is not null);
+
+    private bool HasUnsentStatus(Show show, string siteId)
+    {
+        lock (_gate)
+            return UnsentStatus(show, siteId) is { } status && show.Sites.GetValueOrDefault(siteId)?.Status != status;
+    }
 
     private static SyncOutcome? LastOutcome(Show show, string siteId) =>
         show.History.FirstOrDefault(episode => episode.Sites.ContainsKey(siteId))?.Sites[siteId];
