@@ -117,6 +117,7 @@ public sealed class WatchToolbar : WatchItem
     private string _query = "";
     private string _readText = "";
     private bool _showsSeason;
+    private WatchView _view;
     private WatchStatus _filter;
 
     public event Action? Changed;
@@ -159,6 +160,27 @@ public sealed class WatchToolbar : WatchItem
         }
     }
 
+    public WatchView View
+    {
+        get => _view;
+        set
+        {
+            if (!Set(ref _view, value))
+                return;
+
+            foreach (var name in new[] { nameof(ShowsCovers), nameof(ShowsLines), nameof(ShowsLarge) })
+                Raise(name);
+
+            Changed?.Invoke();
+        }
+    }
+
+    public bool ShowsCovers => _view == WatchView.Covers;
+
+    public bool ShowsLines => _view == WatchView.Lines;
+
+    public bool ShowsLarge => _view == WatchView.Large;
+
     public string ReadText
     {
         get => _readText;
@@ -194,7 +216,7 @@ public abstract class ListPage : Observable
     {
         var sites = service.Sites.OrderBy(site => site.Key, StringComparer.Ordinal).Select(site => (Id: site.Key, site.Value.Name, Icon: iconOf(site.Key))).ToList();
 
-        return new WatchContext(service.Shows, service.Playing, service.AirOf, MarksOf, nameOf, service.Now, service.WatchedPercent) { Sites = sites };
+        return new WatchContext(service.Shows, service.Playing, service.AirOf, MarksOf, nameOf, service.Now) { Sites = sites };
 
         IReadOnlyList<SiteMark> MarksOf(Show show, WatchedEpisode? episode)
         {
@@ -243,9 +265,11 @@ public sealed class WatchlistPage : ListPage
     {
         Items.Add(_toolbar);
         _toolbar.ShowsSeason = App.Current.SeasonOnTop;
+        _toolbar.View = App.Current.WatchView;
         _toolbar.Changed += () =>
         {
             App.Current.SeasonOnTop = _toolbar.ShowsSeason;
+            App.Current.WatchView = _toolbar.View;
             Update(App.Current);
         };
     }
@@ -255,7 +279,7 @@ public sealed class WatchlistPage : ListPage
     public void Update(App app)
     {
         var service = app.Watchlist;
-        var context = ContextOf(service, app.NameOf, IconOf) with { SeasonOnTop = _toolbar.ShowsSeason };
+        var context = ContextOf(service, app.NameOf, IconOf) with { SeasonOnTop = _toolbar.ShowsSeason, View = _toolbar.View };
         var sites = string.Join(',', service.Sites.Keys.Order(StringComparer.Ordinal));
 
         if (sites != _sites)
@@ -285,9 +309,6 @@ public sealed class WatchlistPage : ListPage
             : service.Reading ? "Reading your lists…"
             : service.ReadAt is not { } read ? "Your lists weren’t read yet"
             : $"Your lists were read {Ago(service.Now - read)}";
-
-        foreach (var row in Items.OfType<ShowRow>().Where(row => row.IsLive))
-            row.Tick(service.Now);
     }
 
     private static string Ago(TimeSpan age) => age switch

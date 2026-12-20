@@ -28,6 +28,7 @@ public partial class App : Application
                                            "option to ignore Competing. Without it, people see \"Competing in\" and the game's name.";
     private const string AutoUpdateSetting = "autoUpdate";
     private const string SeasonOnTopSetting = "seasonOnTop";
+    private const string WatchViewSetting = "watchView";
 
     private readonly AppLog _log = AppLog.For("App");
     private Mutex? _instance;
@@ -151,6 +152,16 @@ public partial class App : Application
         {
             if (value != SeasonOnTop)
                 _settings.Set(SeasonOnTopSetting, value);
+        }
+    }
+
+    public WatchView WatchView
+    {
+        get => _settings.Get(WatchViewSetting, WatchView.Covers);
+        set
+        {
+            if (value != WatchView)
+                _settings.Set(WatchViewSetting, value);
         }
     }
 

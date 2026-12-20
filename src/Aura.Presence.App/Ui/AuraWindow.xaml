@@ -716,7 +716,7 @@
                     </Button>
                     <Button Style="{StaticResource Button.Icon}" Width="28" Height="28" Margin="2,2,0,0" VerticalAlignment="Center" Click="CheckUpdates_Click"
                             Visibility="{Binding CheckText, Converter={StaticResource Shown}}" WindowChrome.IsHitTestVisibleInChrome="True"
-                            AutomationProperties.Name="{Binding CheckText}" ToolTipService.InitialShowDelay="80" ToolTipService.Placement="Bottom">
+                            AutomationProperties.Name="{Binding CheckText}" ToolTipService.InitialShowDelay="80">
                         <Button.ToolTip>
                             <StackPanel>
                                 <TextBlock Text="{Binding CheckText}" FontWeight="SemiBold" />

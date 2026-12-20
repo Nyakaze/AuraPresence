@@ -704,14 +704,11 @@ static void RowsAreArranged()
         Title = "Playing show", Kind = MediaKind.Episode, Season = 1, Episode = 2, EpisodeTitle = "Fallen", State = PlaybackState.Paused,
         Position = new TimeSpan(0, 12, 40), Duration = new TimeSpan(0, 59, 29)
     }, now);
-    var context = new WatchContext(ShowMerger.Merge(lists, history, (_, _) => null), playing, show => airs.GetValueOrDefault(show.Title), (_, _) => [], id => id == "check-video" ? "Stremio" : id, now, 80);
+    var context = new WatchContext(ShowMerger.Merge(lists, history, (_, _) => null), playing, show => airs.GetValueOrDefault(show.Title), (_, _) => [], id => id == "check-video" ? "Stremio" : id, now) { View = WatchView.Large };
     var items = WatchRows.Shows(context, WatchStatus.Watching, "");
-    Check(Headers(items).SequenceEqual(["Playing now", "Still airing", "All episodes out"]), "Watching has three groups");
-    Check(Rows(items, "Still airing").SequenceEqual(["Dexter", "Nia Liston", "Witch"]), "the next episode comes first");
+    Check(Headers(items).SequenceEqual(["Still airing", "All episodes out"]), "Watching has two groups, and none for what plays");
+    Check(Rows(items, "Still airing").SequenceEqual(["Playing show", "Dexter", "Nia Liston", "Witch"]), "the next episode comes first");
     Check(Rows(items, "All episodes out").SequenceEqual(["Sword", "Lupin"]), "then what was watched last");
-    Check(Rows(items, "Playing now").SequenceEqual(["Playing show"]) && !Rows(items, "Still airing").Contains("Playing show"), "the playing show isn't listed twice");
-    var live = items.OfType<ShowRow>().First();
-    Check(live.Look is { Sub: "Season 1, episode 2: Fallen", When: "Playing in Stremio", Detail: "Counts as watched at 47:35" } && live.Clock == "12:40 / 59:29", "the playing row says where it is");
     var dexter = items.OfType<ShowRow>().Single(row => row.Look.Title == "Dexter").Look;
     Check(dexter is { Count: "1 / 10", When: "Episode 8 tomorrow", Detail: "6 episodes to watch", NextText: "Ep 2", Aired: 0.7, Watched: 0.1 }, "an airing row says what's next");
     var witch = items.OfType<ShowRow>().Single(row => row.Look.Title == "Witch").Look;
@@ -721,15 +718,9 @@ static void RowsAreArranged()
     var lupin = items.OfType<ShowRow>().Single(row => row.Look.Title == "Lupin").Look;
     Check(lupin is { When: "Dec 12 in Stremio", Detail: "7 episodes left", NextText: "Ep 2" }, "without air dates the total counts");
 
-    var idle = WatchRows.Shows(context with { Playing = null }, WatchStatus.Watching, "");
-    Check(Headers(idle).SequenceEqual(["Still airing", "All episodes out"]), "no empty groups");
     var found = WatchRows.Shows(context, WatchStatus.Dropped, "l");
     Check(Headers(found).SequenceEqual(["Search results"]) && Rows(found, "Search results").Order().SequenceEqual(["Last Boss", "Lupin", "Nia Liston", "Playing show"]), "search looks through every status");
     Check(WatchRows.Shows(context, WatchStatus.Paused, "") is [EmptyNote { Title: "Nothing in Paused" }], "an empty list says so");
-    var stranger = WatchRows.Shows(context with { Playing = playing with { Media = playing.Media! with { Title = "Heat", Kind = MediaKind.Movie, Season = null, Episode = null } } }, WatchStatus.Watching, "");
-    Check(Rows(stranger, "Playing now").SequenceEqual(["Heat"]), "something on no list shows while it plays");
-    Check(Rows(stranger, "Still airing").Contains("Playing show"), "and moves nothing else");
-
     CinemetaEpisode Part(int season, int number, double inDays) => new(season, number, "Part", now.AddDays(inDays));
     AirInfo Tv(params CinemetaEpisode[] parts) => new(parts.Length, parts.Count(part => part.AirsAt <= now),
         parts.Where(part => part.AirsAt > now).Select(part => new EpisodeRef(part.Season, part.Number)).FirstOrDefault(), parts.Where(part => part.AirsAt > now).Select(part => (DateTimeOffset?)part.AirsAt).FirstOrDefault(), parts, now);
@@ -743,7 +734,7 @@ static void RowsAreArranged()
         ["Unborn"] = new(12, 0, new(null, 1), now.AddDays(60), [], now)
     };
     var waiting = new WatchContext(ShowMerger.Merge(new Dictionary<string, SiteList> { ["s"] = new(now, [Series("1", "Silo", 3, 2), Series("2", "Emily", 5, 1), Series("3", "Soon", 1, 1), Series("4", "Break", 1, 1), AnimeEntry("5", "Unborn", 0)]) }, [], (_, _) => null),
-        null, show => seriesAirs[show.Title], (_, _) => [], id => id, now, 80);
+        null, show => seriesAirs[show.Title], (_, _) => [], id => id, now) { View = WatchView.Large };
     var later = WatchRows.Shows(waiting, WatchStatus.Watching, "");
     Check(Rows(later, "Still airing").SequenceEqual(["Soon", "Break"]), "a season counts as airing once it runs or starts within a week");
     Check(Rows(later, "All episodes out").SequenceEqual(["Emily"]), "a show with episodes left isn't waiting for the next season");
@@ -756,9 +747,9 @@ static void RowsAreArranged()
     airs["Playing show"] = airs["Playing show"] with { Season = new("FALL", 2026) };
     Check(!Headers(WatchRows.Shows(context, WatchStatus.Watching, "")).Contains("Current season"), "the current season is only shown when it's on");
     var seasonal = WatchRows.Shows(context with { SeasonOnTop = true }, WatchStatus.Watching, "");
-    Check(Headers(seasonal).SequenceEqual(["Playing now", "Current season", "Still airing", "All episodes out"]), "the current season comes first, after what plays");
-    Check(seasonal.OfType<GroupHeader>().ElementAt(1).Hint == "Fall 2026 · Next episode first", "it names the season");
-    Check(Rows(seasonal, "Current season").SequenceEqual(["Dexter", "Sword"]) && Rows(seasonal, "Still airing").SequenceEqual(["Nia Liston", "Witch"]) && Rows(seasonal, "All episodes out").SequenceEqual(["Lupin"]), "its anime aren't listed twice");
+    Check(Headers(seasonal).SequenceEqual(["Current season", "Still airing", "All episodes out"]), "the current season comes first");
+    Check(seasonal.OfType<GroupHeader>().First().Hint == "Fall 2026 · Next episode first", "it names the season");
+    Check(Rows(seasonal, "Current season").SequenceEqual(["Playing show", "Dexter", "Sword"]) && Rows(seasonal, "Still airing").SequenceEqual(["Nia Liston", "Witch"]) && Rows(seasonal, "All episodes out").SequenceEqual(["Lupin"]), "its anime aren't listed twice");
     Check(!Headers(WatchRows.Shows(context with { SeasonOnTop = true }, WatchStatus.Planning, "")).Contains("Current season"), "only what is being watched is in it");
 
     var days = WatchRows.History(context, history, "");
@@ -768,8 +759,35 @@ static void RowsAreArranged()
 
     var shown = new System.Collections.ObjectModel.ObservableCollection<WatchItem>(items);
     var kept = shown.OfType<ShowRow>().Single(row => row.Look.Title == "Sword");
-    WatchRows.Show(shown, idle);
-    Check(shown.Select(item => item.Id).SequenceEqual(idle.Select(item => item.Id)) && shown.Contains(kept), "an update keeps the rows that stay");
+    var further = new Dictionary<string, SiteList> { ["a"] = new(now, [.. lists["a"].Entries.Select(entry => entry.Title == "Sword" ? entry with { Progress = 10 } : entry)]) };
+    var watched = WatchRows.Shows(context with { Shows = ShowMerger.Merge(further, history, (_, _) => null), SeasonOnTop = true }, WatchStatus.Watching, "");
+    WatchRows.Show(shown, watched);
+    Check(shown.Select(item => item.Id).SequenceEqual(watched.Select(item => item.Id)) && shown.Contains(kept), "an update keeps the rows that stay");
+    Check(kept is { Look.NextText: "Ep 11", Next.Number: 11 }, "and their button marks the episode it names");
+
+    SiteMark good = new("AniList", null, false, "AniList is up to date"), bad = new("Simkl", null, true, "Simkl: No match found for this show");
+    var marked = context with { MarksOf = (show, _) => show.Title == "Sword" ? [good, bad] : [good] };
+    var lines = WatchRows.Shows(marked with { View = WatchView.Lines }, WatchStatus.Watching, "");
+    Check(lines.OfType<ShowRow>().Count() == 6 && lines.OfType<ShowRow>().All(row => row is SlimRow), "Lines has a slim row for every show");
+    SlimRow Slim(string title) => lines.OfType<SlimRow>().Single(row => row.Look.Title == title);
+    Check(Slim("Dexter").Look is { ShortDetail: "6 to watch", ShortSub: "", When: "Episode 8 tomorrow" } && Slim("Witch").Look.ShortDetail == "Up to date", "its texts are short");
+    Check(Slim("Dexter").Marks.Count == 0 && Slim("Sword").Marks.SequenceEqual([bad]), "it only marks what didn't sync");
+    Check(lines.OfType<ShowRow>().First().IsFirst && !items.Select(item => item.Id).Intersect(lines.OfType<ShowRow>().Select(row => row.Id)).Any(), "its rows are never mixed with large ones");
+
+    var covers = WatchRows.Shows(marked with { View = WatchView.Covers }, WatchStatus.Watching, "");
+    ShowRow Cover(string title) => covers.OfType<CoverRow>().SelectMany(row => row.Covers).Single(row => row.Look.Title == title);
+    Check(Headers(covers).SequenceEqual(["Still airing", "All episodes out"]) && covers.OfType<CoverRow>().Select(row => row.Covers.Count).SequenceEqual([4, 2]), "Covers keeps the groups");
+    Check(Cover("Dexter").Look is { Brief: "Ep 8 · tomorrow", IsComing: true, Tip: "Dexter\nSeason 1 · 1 / 10" } && Cover("Nia Liston").Look.Brief == "Ep 12 · Tue", "a cover says what's next");
+    Check(Cover("Sword").Look is { Brief: "3 to watch", IsComing: false } && Cover("Sword").Marks.SequenceEqual([good, bad]), "or what is left, and where it is synced");
+    Check(WatchRows.Shows(waiting with { View = WatchView.Covers }, WatchStatus.Watching, "").OfType<CoverRow>().Last().Covers[^1].Look.Brief == "S4 · Jul 9, 2027", "or when a season starts");
+
+    var many = new Dictionary<string, SiteList> { ["a"] = new(now, [.. Enumerable.Range(1, 10).Select(number => AnimeEntry($"{number}", $"Show {number}", 12, 12) with { Status = WatchStatus.Completed })]) };
+    var shelf = WatchRows.Shows(new WatchContext(ShowMerger.Merge(many, [], (_, _) => null), null, _ => null, (_, _) => [], id => id, now), WatchStatus.Completed, "");
+    Check(shelf.OfType<CoverRow>().Select(row => row.Covers.Count).SequenceEqual([8, 2]) && shelf.OfType<CoverRow>().First().Covers[0].Look.Brief == "Season 1", "eight covers fit side by side, and Covers is the default");
+    var row = shelf.OfType<CoverRow>().First();
+    var first = row.Covers[0];
+    row.Take(WatchRows.Shows(new WatchContext(ShowMerger.Merge(many, [], (_, _) => null), null, _ => null, (_, _) => [good], id => id, now), WatchStatus.Completed, "").OfType<CoverRow>().First());
+    Check(ReferenceEquals(row.Covers[0], first) && first.Marks.Count == 1, "an update keeps the covers that stay");
 
     static IEnumerable<string> Headers(IEnumerable<WatchItem> items) => items.OfType<GroupHeader>().Select(header => header.Title);
     static IEnumerable<string> Rows(IEnumerable<WatchItem> items, string group) =>

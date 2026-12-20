@@ -149,7 +149,11 @@ public static class WhenText
 {
     private const int DaysWithoutYear = 60;
 
-    public static string Of(DateTimeOffset at, DateTimeOffset now)
+    public static string Of(DateTimeOffset at, DateTimeOffset now) => Text(at, now, "'on' dddd", "'on' MMMM d", "'on' MMM d, yyyy");
+
+    public static string Short(DateTimeOffset at, DateTimeOffset now) => Text(at, now, "ddd", "MMM d", "MMM d, yyyy");
+
+    private static string Text(DateTimeOffset at, DateTimeOffset now, string weekday, string date, string farDate)
     {
         var day = at.LocalDateTime.Date;
 
@@ -157,8 +161,8 @@ public static class WhenText
         {
             0 => "today",
             1 => "tomorrow",
-            > 1 and < 7 => $"on {day.ToString("dddd", CultureInfo.InvariantCulture)}",
-            var days => $"on {day.ToString(days > DaysWithoutYear && day.Year != now.LocalDateTime.Year ? "MMM d, yyyy" : "MMMM d", CultureInfo.InvariantCulture)}"
+            > 1 and < 7 => day.ToString(weekday, CultureInfo.InvariantCulture),
+            var days => day.ToString(days > DaysWithoutYear && day.Year != now.LocalDateTime.Year ? farDate : date, CultureInfo.InvariantCulture)
         };
     }
 }

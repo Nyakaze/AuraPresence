@@ -35,9 +35,6 @@ public static class ShowMerger
         return [.. groups.All.Where(group => !group.IsEmpty).Select(group => group.ToShow())];
     }
 
-    public static Show Alone(NowPlaying media, DateTimeOffset at) =>
-        Merge(new Dictionary<string, SiteList>(), [WatchedEpisode.Of(media, "", at)], (_, _) => null).Single() with { Progress = 0, History = [], LastWatched = null, Next = null };
-
     public static Show? Match(IReadOnlyList<Show> shows, NowPlaying media)
     {
         var raw = TitleKey.Of(media.Title, media.Season);

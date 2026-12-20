@@ -16,6 +16,23 @@
                                          IsChecked="{Binding ShowsHistory, Mode=OneWay}" />
                         </StackPanel>
                     </Border>
+                    <Border DockPanel.Dock="Right" Style="{StaticResource Segment.Frame}" Margin="12,0,0,0"
+                            Visibility="{Binding ShowsHistory, Converter={StaticResource Shown}, ConverterParameter=invert}">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton Style="{StaticResource Segment}" GroupName="WatchLook" Padding="9,0" Tag="{x:Static ui:WatchView.Covers}" Click="View_Click"
+                                         IsChecked="{Binding ShowsCovers, Mode=OneWay}" ToolTip="Covers" AutomationProperties.Name="Covers">
+                                <ContentControl Style="{StaticResource Glyph}" Content="{StaticResource G.Grid}" />
+                            </RadioButton>
+                            <RadioButton Style="{StaticResource Segment}" GroupName="WatchLook" Padding="9,0" Tag="{x:Static ui:WatchView.Lines}" Click="View_Click"
+                                         IsChecked="{Binding ShowsLines, Mode=OneWay}" ToolTip="Lines" AutomationProperties.Name="Lines">
+                                <ContentControl Style="{StaticResource Glyph}" Content="{StaticResource G.Lines}" />
+                            </RadioButton>
+                            <RadioButton Style="{StaticResource Segment}" GroupName="WatchLook" Padding="9,0" Tag="{x:Static ui:WatchView.Large}" Click="View_Click"
+                                         IsChecked="{Binding ShowsLarge, Mode=OneWay}" ToolTip="Large" AutomationProperties.Name="Large">
+                                <ContentControl Style="{StaticResource Glyph}" Content="{StaticResource G.Rows}" />
+                            </RadioButton>
+                        </StackPanel>
+                    </Border>
                     <Grid DockPanel.Dock="Right" Width="220" Margin="12,0,0,0">
                         <TextBox Style="{StaticResource Input}" Tag="Search shows" Padding="36,0,12,0"
                                  Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Search shows" />
@@ -137,13 +154,116 @@
                 <DataTrigger Binding="{Binding Look.Count}" Value="{x:Null}">
                     <Setter TargetName="Track" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding IsLive}" Value="True">
-                    <Setter TargetName="Track" Property="Visibility" Value="Visible" />
-                    <Setter TargetName="Count" Property="Text" Value="{Binding Clock}" />
-                    <Setter TargetName="Bar" Property="Aired" Value="0" />
-                    <Setter TargetName="Bar" Property="Watched" Value="{Binding Played}" />
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type ui:SlimRow}">
+            <Border Style="{StaticResource Row.Frame}">
+                <Grid Height="40">
+                    <Border Style="{StaticResource Row.Rule}" />
+                    <Button Style="{StaticResource Button.Surface}" Click="OpenShow_Click" ToolTip="{Binding Look.Tip}" AutomationProperties.Name="{Binding Look.Title}" />
+                    <Grid Margin="10,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="36" />
+                            <ColumnDefinition />
+                            <ColumnDefinition Width="140" />
+                            <ColumnDefinition Width="182" />
+                            <ColumnDefinition Width="90" />
+                            <ColumnDefinition Width="Auto" MinWidth="34" />
+                            <ColumnDefinition Width="72" />
+                        </Grid.ColumnDefinitions>
+                        <ContentControl Content="{Binding Look}" ContentTemplate="{StaticResource Poster}" Width="22" Height="31" FontSize="11" HorizontalAlignment="Left"
+                                        Focusable="False" IsHitTestVisible="False" />
+                        <TextBlock Grid.Column="1" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,14,0" IsHitTestVisible="False"><Run
+                            Text="{Binding Look.Title, Mode=OneWay}" FontWeight="SemiBold" /><Run Text="  " /><Run
+                            Text="{Binding Look.ShortSub, Mode=OneWay}" FontSize="13" Foreground="{StaticResource Muted}" /></TextBlock>
+                        <StackPanel x:Name="Track" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
+                            <ui:ProgressTrack Width="56" Height="4" VerticalAlignment="Center" Aired="{Binding Look.Aired}" Watched="{Binding Look.Watched}" />
+                            <TextBlock Text="{Binding Look.Count}" Style="{StaticResource Small}" Margin="10,0,0,0" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="3" Text="{Binding Look.When}" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,14,0"
+                                   IsHitTestVisible="False" />
+                        <TextBlock Grid.Column="4" Text="{Binding Look.ShortDetail}" Style="{StaticResource Small}" TextWrapping="NoWrap" VerticalAlignment="Center"
+                                   IsHitTestVisible="False" />
+                        <ItemsControl Grid.Column="5" Style="{StaticResource Marks}" ItemsSource="{Binding Marks}" />
+                        <Button Grid.Column="6" Style="{StaticResource Button.SecondarySmall}" Height="28" Padding="9,0" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Click="Next_Click" ToolTip="{Binding Look.NextTip}" AutomationProperties.Name="{Binding Look.NextTip}"
+                                Visibility="{Binding Look.NextText, Converter={StaticResource Shown}}">
+                            <StackPanel Orientation="Horizontal">
+                                <ContentControl Style="{StaticResource Glyph}" Content="{StaticResource G.Check}" Width="13" Height="13" />
+                                <TextBlock Text="{Binding Look.NextText}" Margin="6,0,0,0" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Grid>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Look.Count}" Value="{x:Null}">
+                    <Setter TargetName="Track" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
             </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type ui:CoverRow}">
+            <ItemsControl ItemsSource="{Binding Covers}" Focusable="False" Margin="-6,0,-6,18">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <UniformGrid Columns="{x:Static ui:CoverRow.Columns}" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Grid x:Name="Whole" Margin="6,0">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="148" />
+                                <RowDefinition />
+                            </Grid.RowDefinitions>
+                            <Border Background="{StaticResource TileBg}" CornerRadius="6,6,0,0">
+                                <TextBlock Text="{Binding Look.Letter}" FontSize="26" FontWeight="SemiBold" Foreground="{StaticResource TileInk}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <Border CornerRadius="6,6,0,0">
+                                <Border.Background>
+                                    <ImageBrush ImageSource="{Binding Look.Cover}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" />
+                                </Border.Background>
+                            </Border>
+                            <Border Height="64" VerticalAlignment="Bottom" Background="{StaticResource CoverShade}" />
+                            <Border x:Name="Track" Height="4" VerticalAlignment="Bottom" Background="{StaticResource Bg}">
+                                <ui:ProgressTrack Aired="{Binding Look.Aired}" Watched="{Binding Look.Watched}" />
+                            </Border>
+                            <StackPanel Grid.Row="1" Margin="0,6,0,0">
+                                <TextBlock Text="{Binding Look.Title}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                <TextBlock x:Name="Brief" Text="{Binding Look.Brief}" FontSize="12" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <Button Grid.RowSpan="2" Style="{StaticResource Button.Surface}" Click="OpenShow_Click" ToolTip="{Binding Look.Tip}"
+                                    AutomationProperties.Name="{Binding Look.Title}" />
+                            <ItemsControl Style="{StaticResource Marks}" ItemsSource="{Binding Marks}" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="3,0,0,11" />
+                            <Button x:Name="Next" Style="{StaticResource Button.SecondarySmall}" Height="26" Padding="8,0" FontSize="12" Opacity="0"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,6,0" Click="Next_Click" ToolTip="{Binding Look.NextTip}"
+                                    AutomationProperties.Name="{Binding Look.NextTip}" Visibility="{Binding Look.NextText, Converter={StaticResource Shown}}">
+                                <StackPanel Orientation="Horizontal">
+                                    <ContentControl Style="{StaticResource Glyph}" Content="{StaticResource G.Check}" Width="13" Height="13" />
+                                    <TextBlock Text="{Binding Look.NextText}" Margin="6,0,0,0" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Look.Count}" Value="{x:Null}">
+                                <Setter TargetName="Track" Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Look.IsComing}" Value="True">
+                                <Setter TargetName="Brief" Property="Foreground" Value="{StaticResource Ink}" />
+                            </DataTrigger>
+                            <Trigger SourceName="Whole" Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Next" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <Trigger SourceName="Next" Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Next" Property="Opacity" Value="1" />
+                            </Trigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
         </DataTemplate>
 
         <DataTemplate DataType="{x:Type ui:HistoryRow}">

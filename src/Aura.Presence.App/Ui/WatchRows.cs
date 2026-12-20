@@ -8,12 +8,21 @@ namespace Aura.Presence.App.Ui;
 
 public sealed record SiteMark(string Name, object? Icon, bool Bad, string Tip);
 
+public enum WatchView
+{
+    Covers,
+    Lines,
+    Large
+}
+
 public sealed record WatchContext(IReadOnlyList<Show> Shows, MediaUpdate? Playing, Func<Show, AirInfo?> AirOf,
-    Func<Show, WatchedEpisode?, IReadOnlyList<SiteMark>> MarksOf, Func<string, string> NameOf, DateTimeOffset Now, int WatchedPercent)
+    Func<Show, WatchedEpisode?, IReadOnlyList<SiteMark>> MarksOf, Func<string, string> NameOf, DateTimeOffset Now)
 {
     public IReadOnlyList<(string Id, string Name, object? Icon)> Sites { get; init; } = [];
 
     public bool SeasonOnTop { get; init; }
+
+    public WatchView View { get; init; }
 }
 
 public abstract class WatchItem : Observable
@@ -86,25 +95,34 @@ public abstract class ListRow : WatchItem
 }
 
 public sealed record ShowLook(string Title, string Sub, string? PosterUrl, double Aired, double Watched, string? Count, string When, string Detail,
-    string? NextText, string? NextTip)
+    string? NextText, string? NextTip, string? Soon)
 {
     public string Letter => Posters.Letter(Title);
 
     public BitmapImage? Poster => Posters.Of(PosterUrl);
+
+    public BitmapImage? Cover => Posters.Of(PosterUrl, Posters.CoverWidth);
+
+    public string ShortSub => Sub == "Season 1" || Title.Contains(Sub, StringComparison.OrdinalIgnoreCase) ? "" : Sub;
+
+    public string ShortDetail => Detail == WatchRows.UpToDate ? "Up to date" : Detail.Replace(" episodes ", " ").Replace(" episode ", " ");
+
+    public bool IsComing => Soon is not null;
+
+    public string Brief => Soon ?? (Detail is "" or WatchRows.Finished ? Sub : ShortDetail);
+
+    public string Tip => $"{Title}\n{Sub}{(Count is null ? "" : $" · {Count}")}";
 }
 
-public sealed class ShowRow(Show show, ShowLook look, MediaUpdate? live) : ListRow
+public class ShowRow(Show show, ShowLook look) : ListRow
 {
     private ShowLook _look = look;
-    private MediaUpdate? _live = live;
-    private string _clock = "";
-    private double _played;
 
     public override string Id { get; } = show.Sites.Count > 0 ? string.Join('|', show.Sites.Select(site => $"{site.Key}:{site.Value.Id}")) : $"{show.Kind}:{show.Key}";
 
     public Show Show { get; private set; } = show;
 
-    public EpisodeRef? Next { get; init; }
+    public EpisodeRef? Next { get; set; }
 
     public ShowLook Look
     {
@@ -112,43 +130,47 @@ public sealed class ShowRow(Show show, ShowLook look, MediaUpdate? live) : ListR
         private set => Set(ref _look, value);
     }
 
-    public bool IsLive => _live is not null;
-
-    public string Clock
-    {
-        get => _clock;
-        private set => Set(ref _clock, value);
-    }
-
-    public double Played
-    {
-        get => _played;
-        private set => Set(ref _played, value);
-    }
-
-    public void Tick(DateTimeOffset now)
-    {
-        if (_live is not { Media: { Position: { } position, Duration: { } duration } media, At: var at } || duration <= TimeSpan.Zero)
-            return;
-
-        if (media.State == PlaybackState.Playing)
-            position += now - at;
-
-        position = position > duration ? duration : position;
-        Clock = $"{WatchRows.Clock(position)} / {WatchRows.Clock(duration)}";
-        Played = position / duration;
-    }
-
     public override void Take(WatchItem fresh)
     {
         base.Take(fresh);
         var row = (ShowRow)fresh;
         Show = row.Show;
+        Next = row.Next;
         Look = row.Look;
-        _live = row._live;
-        Clock = row.Clock;
-        Played = row.Played;
-        Raise(nameof(IsLive));
+    }
+}
+
+public sealed class SlimRow(Show show, ShowLook look) : ShowRow(show, look)
+{
+    public override string Id => $"slim:{base.Id}";
+}
+
+public sealed class CoverRow(string id, IReadOnlyList<ShowRow> covers) : WatchItem
+{
+    public const int Columns = 8;
+
+    private IReadOnlyList<ShowRow> _covers = covers;
+
+    public override string Id => $"covers:{id}";
+
+    public IReadOnlyList<ShowRow> Covers
+    {
+        get => _covers;
+        private set => Set(ref _covers, value);
+    }
+
+    public override void Take(WatchItem fresh)
+    {
+        var wanted = ((CoverRow)fresh).Covers;
+
+        if (!Covers.Select(cover => cover.Id).SequenceEqual(wanted.Select(cover => cover.Id)))
+        {
+            Covers = wanted;
+            return;
+        }
+
+        foreach (var (cover, change) in Covers.Zip(wanted))
+            cover.Take(change);
     }
 }
 
@@ -183,13 +205,16 @@ public sealed class HistoryRow(Show show, WatchedEpisode episode, HistoryLook lo
 
 public static class WatchRows
 {
+    public const string Finished = "Finished";
+
+    public const string UpToDate = "You're up to date";
+
     public static IReadOnlyList<WatchItem> Shows(WatchContext context, WatchStatus filter, string query)
     {
         query = query.Trim();
-        var playing = context.Playing is { Media: { } media } ? ShowMerger.Match(context.Shows, media) ?? ShowMerger.Alone(media, context.Now) : null;
 
         if (query.Length > 0)
-            return Group("Search results", "", context.Shows.Where(show => Matches(show, query)).OrderBy(show => show.Title, StringComparer.CurrentCultureIgnoreCase), context, playing) is { Count: > 0 } found
+            return Group("Search results", "", context.Shows.Where(show => Matches(show, query)).OrderBy(show => show.Title, StringComparer.CurrentCultureIgnoreCase), context) is { Count: > 0 } found
                 ? found : [new EmptyNote("Nothing matches your search", "The search looks through every status.")];
 
         var shows = context.Shows.Where(show => show.Status == filter).ToList();
@@ -198,17 +223,16 @@ public static class WatchRows
         if (filter == WatchStatus.Watching)
         {
             var current = AnimeSeason.Of(context.Now);
-            var rest = shows.Where(show => show != playing).Select(show => (Show: show, Air: context.AirOf(show)))
+            var rest = shows.Select(show => (Show: show, Air: context.AirOf(show)))
                 .Select(show => (show.Show, show.Air?.NextAt, Place: PlaceOf(show.Show, show.Air))).ToList();
             IEnumerable<Show> In(Place place) => rest.Where(show => show.Place == place).OrderBy(show => show.NextAt ?? DateTimeOffset.MaxValue)
                 .ThenByDescending(show => Touched(show.Show)).Select(show => show.Show);
             items =
             [
-                .. Group("Playing now", "", playing is null ? [] : [playing], context, playing),
-                .. Group("Current season", $"{current} · Next episode first", In(Place.Season), context, null),
-                .. Group("Still airing", "Next episode first", In(Place.Airing), context, null),
-                .. Group("All episodes out", "Last watched first", In(Place.Out).OrderByDescending(Touched), context, null),
-                .. Group("Coming later", "Nothing to watch until then", In(Place.Later), context, null)
+                .. Group("Current season", $"{current} · Next episode first", In(Place.Season), context),
+                .. Group("Still airing", "Next episode first", In(Place.Airing), context),
+                .. Group("All episodes out", "Last watched first", In(Place.Out).OrderByDescending(Touched), context),
+                .. Group("Coming later", "Nothing to watch until then", In(Place.Later), context)
             ];
 
             Place PlaceOf(Show show, AirInfo? air)
@@ -222,7 +246,7 @@ public static class WatchRows
         }
         else
         {
-            items = [.. Group(filter.ToString(), "", shows.OrderByDescending(Touched), context, playing)];
+            items = [.. Group(filter.ToString(), "", shows.OrderByDescending(Touched), context)];
         }
 
         return items.Count > 0 ? items : [new EmptyNote($"Nothing in {filter}", filter == WatchStatus.Watching
@@ -302,13 +326,13 @@ public static class WatchRows
             return "";
 
         if (show.Status == WatchStatus.Completed)
-            return "Finished";
+            return Finished;
 
         if (progress.Left > 0)
             return $"{Episodes(progress.Left)} to watch";
 
         if (air?.Aired > 0)
-            return "You're up to date";
+            return UpToDate;
 
         return progress.Total - progress.At is > 0 and var left ? progress.At == 0 ? Episodes(left) : $"{Episodes(left)} left" : "";
     }
@@ -317,6 +341,11 @@ public static class WatchRows
         air is not { Next: { } next, NextAt: { } at } ? ""
         : !show.IsAnime && next is { Season: { } season, Number: 1 } ? $"Season {season} {WhenText.Of(at, now)}"
         : $"Episode {next.Number} {WhenText.Of(at, now)}";
+
+    private static string? Soon(Show show, AirInfo? air, DateTimeOffset now) =>
+        air is not { Next: { } next, NextAt: { } at } ? null
+        : !show.IsAnime && next is { Season: { } season, Number: 1 } ? $"S{season} · {WhenText.Short(at, now)}"
+        : $"Ep {next.Number} · {WhenText.Short(at, now)}";
 
     public static string Episodes(int count) => count == 1 ? "1 episode" : $"{count} episodes";
 
@@ -329,8 +358,6 @@ public static class WatchRows
 
         return size == 0 ? (0, 0) : (progress.Aired / size, progress.At / size);
     }
-
-    public static string Clock(TimeSpan time) => time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);
 
     public static string Day(DateTime day, DateTimeOffset now, string format) => (now.LocalDateTime.Date - day).Days switch
     {
@@ -354,11 +381,13 @@ public static class WatchRows
     private static DateTimeOffset Touched(Show show) =>
         show.History.FirstOrDefault()?.At ?? show.Sites.Values.Max(entry => entry.ChangedAt) ?? DateTimeOffset.MinValue;
 
-    private static List<WatchItem> Group(string title, string hint, IEnumerable<Show> shows, WatchContext context, Show? playing)
+    private static List<WatchItem> Group(string title, string hint, IEnumerable<Show> shows, WatchContext context)
     {
-        var rows = Card(shows.Select(show => ShowRowOf(show, context, show == playing ? context.Playing : null)));
+        var rows = shows.Select(show => ShowRowOf(show, context)).ToList();
 
-        return rows.Count == 0 ? [] : [new GroupHeader(title, hint), .. rows];
+        return rows.Count == 0 ? []
+            : context.View == WatchView.Covers ? [new GroupHeader(title, hint), .. rows.Chunk(CoverRow.Columns).Select((covers, index) => new CoverRow($"{title}:{index}", covers))]
+            : [new GroupHeader(title, hint), .. Card(rows)];
     }
 
     public static List<ListRow> Card(IEnumerable<ListRow> rows)
@@ -374,42 +403,26 @@ public static class WatchRows
         return card;
     }
 
-    private static ShowRow ShowRowOf(Show show, WatchContext context, MediaUpdate? live)
+    private static ShowRow ShowRowOf(Show show, WatchContext context)
     {
         var air = context.AirOf(show);
         var progress = ShowProgress.Of(show, air);
         var (aired, watched) = Filled(progress);
         var next = NextToMark(show, progress, air);
-        var sub = SeasonOf(show, progress.Season);
-        string when;
-        string detail;
+        var marks = context.MarksOf(show, null);
+        var when = air?.NextAt is not null ? Coming(show, air, context.Now) : LastWatched(show, context.NameOf, context.Now);
 
-        if (live is { Media: { } media })
-        {
-            sub = media.Kind == MediaKind.Movie ? sub
-                : $"{SeasonOf(show, show.IsAnime ? null : media.Season ?? progress.Season)}, episode {media.Episode}{(media.EpisodeTitle is { Length: > 0 } name ? $": {name}" : "")}";
-            when = $"Playing in {context.NameOf(live.SourceId)}";
-            detail = media.Duration is { } duration && duration > TimeSpan.Zero ? $"Counts as watched at {Clock(duration * context.WatchedPercent / 100)}" : "";
-        }
-        else
-        {
-            when = air?.NextAt is not null ? Coming(show, air, context.Now) : LastWatched(show, context.NameOf, context.Now);
-            detail = Behind(show, progress, air);
+        if (context.View == WatchView.Large && when.Length == 0 && show.Sites.Count > 0 && marks.FirstOrDefault(mark => !mark.Bad) is { } site)
+            when = $"From your {site.Name}";
 
-            if (when.Length == 0 && show.Sites.Count > 0 && context.MarksOf(show, null).FirstOrDefault(mark => !mark.Bad) is { } site)
-                when = $"From your {site.Name}";
-        }
-
-        var row = new ShowRow(show, new ShowLook(show.Title, sub, Posters.UrlOf(show), aired, watched,
+        var look = new ShowLook(show.Title, SeasonOf(show, progress.Season), Posters.UrlOf(show), aired, watched,
             show.Kind == MediaKind.Movie ? null : $"{progress.At} / {progress.Total?.ToString(CultureInfo.InvariantCulture) ?? "?"}",
-            when, detail, next is null ? null : $"Ep {next.Number}", next is null ? null : $"Mark episode {next.Number} of {show.Title} as watched"), live)
-        {
-            Marks = context.MarksOf(show, null),
-            Next = next
-        };
-        row.Tick(context.Now);
+            when, Behind(show, progress, air), next is null ? null : $"Ep {next.Number}", next is null ? null : $"Mark episode {next.Number} of {show.Title} as watched",
+            Soon(show, air, context.Now));
 
-        return row;
+        return context.View == WatchView.Lines
+            ? new SlimRow(show, look) { Marks = [.. marks.Where(mark => mark.Bad)], Next = next }
+            : new ShowRow(show, look) { Marks = marks, Next = next };
     }
 
     private static HistoryRow HistoryRowOf(Show show, WatchedEpisode episode, WatchContext context)
@@ -434,9 +447,11 @@ public static class Posters
 {
     public const int RowWidth = 88;
 
+    public const int CoverWidth = 160;
+
     public const int PageWidth = 224;
 
-    private const int MaxKept = 600;
+    private const int MaxKept = 250;
 
     private static readonly Dictionary<(string, int), BitmapImage> Known = [];
 

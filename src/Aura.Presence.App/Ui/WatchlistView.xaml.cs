@@ -29,6 +29,8 @@ public partial class WatchlistView : UserControl
 
     private void History_Click(object sender, RoutedEventArgs e) => ItemOf<WatchToolbar>(sender).ShowsHistory = true;
 
+    private void View_Click(object sender, RoutedEventArgs e) => ItemOf<WatchToolbar>(sender).View = (WatchView)((FrameworkElement)sender).Tag;
+
     private void Status_Click(object sender, RoutedEventArgs e) =>
         ((WatchlistPage)DataContext).Items.OfType<WatchToolbar>().Single().Choose(ItemOf<StatusOption>(sender).Status);
 
