@@ -5,7 +5,7 @@ using Crovus.RichPresence;
 
 namespace Aura.Presence.App.Output;
 
-public sealed class DiscordPresenceOutput : IPresenceOutput
+public sealed class DiscordPresenceOutput(params string[] pipeNames) : IPresenceOutput
 {
     private static readonly Snowflake[] Apps = [new(1572723734564053173), new(1516903509058916543)];
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(10);
@@ -16,6 +16,7 @@ public sealed class DiscordPresenceOutput : IPresenceOutput
     private readonly RichPresenceClient?[] _clients = new RichPresenceClient?[Apps.Length];
     private readonly ActivityClaim?[] _sent = new ActivityClaim?[Apps.Length];
     private readonly OutputStatus?[] _rejections = new OutputStatus?[Apps.Length];
+    private readonly Dictionary<string, RichPresenceClient> _standIns = new(StringComparer.Ordinal);
 
     private OutputStatus _status = OutputStatus.Idle;
 
@@ -40,14 +41,48 @@ public sealed class DiscordPresenceOutput : IPresenceOutput
         RefreshStatus();
     }
 
+    public void HideGames(IReadOnlyCollection<string> games, bool hidden)
+    {
+        var standIns = games
+            .Select(name => new RichPresenceActivity { Type = ActivityType.Competing, Name = name })
+            .Where(activity => activity.Validate().Count == 0)
+            .ToDictionary(activity => activity.Name!, StringComparer.Ordinal);
+
+        lock (_gate)
+        {
+            foreach (var name in _standIns.Keys.Except(standIns.Keys).ToList())
+            {
+                _standIns.Remove(name, out var client);
+                _ = client!.DisposeAsync().AsTask();
+            }
+
+            foreach (var (name, activity) in standIns)
+            {
+                if (!_standIns.TryGetValue(name, out var client))
+                {
+                    client = _standIns[name] = NewClient(0);
+                    client.ActivityRejected += failure => _log.Warn($"Discord rejected the stand-in for {name}: {failure.Message}");
+                    _ = client.StartAsync();
+                }
+
+                if (client.Activity is not null == hidden)
+                    continue;
+
+                client.SetActivity(hidden ? activity : null);
+                _log.Info(hidden ? $"Hiding {name} with a stand-in." : $"Discord shows {name} again.");
+            }
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         RichPresenceClient?[] clients;
 
         lock (_gate)
         {
-            clients = [.. _clients];
+            clients = [.. _clients, .. _standIns.Values];
             Array.Clear(_clients);
+            _standIns.Clear();
         }
 
         foreach (var client in clients)
@@ -101,8 +136,7 @@ public sealed class DiscordPresenceOutput : IPresenceOutput
         if (_clients[slot] is { } existing)
             return existing;
 
-        var client = new RichPresenceClient(RichPresenceClientOptions.For(Apps[slot]) with { RefreshInterval = RefreshInterval },
-            _crovusLog);
+        var client = NewClient(slot);
         client.StateChanged += _ => RefreshStatus();
         client.ActivityApplied += _ => OnApplied(slot);
         client.ActivityRejected += failure => OnRejected(slot, failure);
@@ -112,6 +146,13 @@ public sealed class DiscordPresenceOutput : IPresenceOutput
 
         return client;
     }
+
+    private RichPresenceClient NewClient(int slot) =>
+        new(RichPresenceClientOptions.For(Apps[slot]) with
+        {
+            RefreshInterval = RefreshInterval,
+            PipeNames = pipeNames is [] ? RichPresenceClientOptions.DefaultPipeNames : pipeNames
+        }, _crovusLog);
 
     private void OnApplied(int slot)
     {

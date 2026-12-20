@@ -14,4 +14,6 @@ public interface IPresenceOutput : IAsyncDisposable
     OutputStatus Status { get; }
 
     void Show(IReadOnlyList<ActivityClaim> shown);
+
+    void HideGames(IReadOnlyCollection<string> games, bool hidden);
 }

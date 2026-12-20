@@ -20,6 +20,9 @@ public partial class App : Application
     private static readonly string OpenSignalName = $@"Local\AuraPresence{AppPaths.InstanceSuffix}.Open";
     private const int TooltipLimit = 127;
     private const string OneAtATimeSetting = "oneActivityAtATime";
+    private const string HiddenGamesSetting = "hiddenWhileWatching";
+    private const string HiddenGamesNote = "Games that Discord shows by itself also need Equicord: turn on IgnoreActivities and its " +
+                                           "option to ignore Competing. Without it, people see \"Competing in\" and the game's name.";
     private const string AutoUpdateSetting = "autoUpdate";
 
     private readonly AppLog _log = AppLog.For("App");
@@ -33,7 +36,8 @@ public partial class App : Application
     private int _catalogRun;
     private readonly HashSet<string> _triedUpdates = [];
     private Native.WinEventProc? _foregroundChanged;
-    private readonly HashSet<int> _otherGames = [];
+    private readonly Dictionary<int, RunningGame> _games = [];
+    private HashSet<string> _hiddenGames = [];
     private readonly DiscordGames _discordGames = new();
 
     public static new App Current => (App)Application.Current;
@@ -264,6 +268,7 @@ public partial class App : Application
         _settings = new JsonSettings(AppPaths.SettingsFile);
         Arbiter = new ActivityArbiter(DiscordPresenceOutput.SlotOf);
         Arbiter.SetOneAtATime(_settings.Get(OneAtATimeSetting, false));
+        _hiddenGames = new(_settings.Get<string[]>(HiddenGamesSetting, []), StringComparer.OrdinalIgnoreCase);
         Output = new DiscordPresenceOutput();
         Host = new PluginHost(Arbiter, _settings);
         Market = new Marketplace(_settings);
@@ -279,6 +284,7 @@ public partial class App : Application
         Arbiter.ShownChanged += shown =>
         {
             Output.Show(shown);
+            Dispatcher.InvokeAsync(HideGames);
             QueueRefresh();
         };
         Output.StatusChanged += status =>
@@ -289,7 +295,7 @@ public partial class App : Application
             QueueRefresh();
         };
         Host.Changed += QueueRefresh;
-        Host.Changed += UpdateSteppingAside;
+        Host.Changed += UpdateGameRules;
         BrowserBridge.Shared.Changed += QueueRefresh;
 
         _ = StartPluginsAsync();
@@ -339,13 +345,20 @@ public partial class App : Application
             _log.Warn($"Could not load the games Discord detects: {exception.Message}");
         }
 
-        Dispatcher.Invoke(() =>
-        {
-            if (SteppingAside)
-                _discordGames.Refresh();
+        Dispatcher.Invoke(FindGames);
+    }
 
-            OnForeground(Native.GetForegroundWindow());
-        });
+    private void FindGames()
+    {
+        _discordGames.Refresh();
+
+        foreach (var process in Process.GetProcesses())
+        {
+            using (process)
+                WatchGame(process.Id, PluginOf(process.ProcessName));
+        }
+
+        OnForeground(Native.GetForegroundWindow());
     }
 
     private void RefreshManifests()
@@ -374,18 +387,15 @@ public partial class App : Application
         if (!refreshed)
             return;
 
-        UpdateSteppingAside();
-
-        if (SteppingAside)
-            _discordGames.Refresh();
-
+        UpdateGameRules();
         QueueRefresh();
     }
 
-    private bool SteppingAside =>Host.Plugins.Any(plugin => plugin.StepsAside);
-
-    private void UpdateSteppingAside() =>
+    private void UpdateGameRules()
+    {
         Arbiter.SetSteppingAside(Host.Plugins.Where(plugin => plugin.StepsAside).Select(plugin => plugin.Id));
+        Arbiter.SetHiddenWhileWatching(Host.Plugins.Where(plugin => _hiddenGames.Contains(plugin.Plugin.DisplayName)).Select(plugin => plugin.Id));
+    }
 
     private void WatchForeground()
     {
@@ -397,13 +407,6 @@ public partial class App : Application
     private void OnForeground(IntPtr window)
     {
         Native.GetWindowThreadProcessId(window, out var processId);
-
-        if (_otherGames.Contains(processId))
-        {
-            Arbiter.OtherGameInFront(processId);
-            return;
-        }
-
         string name;
 
         try
@@ -416,14 +419,27 @@ public partial class App : Application
             return;
         }
 
-        if (Host.Plugins.FirstOrDefault(plugin => plugin.Manifest?.Processes.Contains(name, StringComparer.OrdinalIgnoreCase) == true) is { } plugin)
+        var plugin = PluginOf(name);
+        WatchGame(processId, plugin);
+
+        if (plugin is not null)
             Arbiter.Foreground(plugin.Id);
-        else if (SteppingAside && ImagePath(processId) is { } path && _discordGames.Find(path) is { } game)
-            WatchOtherGame(processId, game);
+        else if (_games.ContainsKey(processId))
+            Arbiter.OtherGameInFront(processId);
     }
 
-    private void WatchOtherGame(int processId, string game)
+    private LoadedPlugin? PluginOf(string processName) =>
+        Host.Plugins.FirstOrDefault(plugin => plugin.Manifest?.Processes.Contains(processName, StringComparer.OrdinalIgnoreCase) == true);
+
+    private void HideGames() =>
+        Output.HideGames([.. _games.Values.Where(game => _hiddenGames.Contains(game.Label)).Select(game => game.Name).Distinct()], Arbiter.Watching);
+
+    private void WatchGame(int processId, LoadedPlugin? plugin)
     {
+        if (_games.ContainsKey(processId) || ImagePath(processId) is not { } path ||
+            _discordGames.Find(path, plugin?.Plugin.DisplayName) is not { } game)
+            return;
+
         var exit = new ProcessExit(Native.OpenProcess(Native.Synchronize, false, processId));
 
         if (exit.SafeWaitHandle.IsInvalid)
@@ -432,18 +448,21 @@ public partial class App : Application
             return;
         }
 
-        _otherGames.Add(processId);
+        _games[processId] = new RunningGame(game, plugin?.Plugin.DisplayName ?? game);
         ThreadPool.RegisterWaitForSingleObject(exit, (_, _) => Dispatcher.InvokeAsync(() =>
         {
             exit.Dispose();
-            _otherGames.Remove(processId);
+            _games.Remove(processId);
             Arbiter.OtherGameClosed(processId);
+            HideGames();
             _log.Info($"{game} closed.");
         }), null, Timeout.Infinite, true);
 
-        Arbiter.OtherGameInFront(processId);
-        _log.Info($"{game} is in front and has no plugin: Aura's game card steps aside for Discord's own.");
+        HideGames();
+        _log.Info($"{game} is running{(plugin is null ? " and has no plugin" : "")}.");
     }
+
+    private sealed record RunningGame(string Name, string Label);
 
     private static string? ImagePath(int processId)
     {
@@ -519,6 +538,7 @@ public partial class App : Application
         menu.Items.Add(Item("Update automatically", ToggleAutoUpdate, isChecked: AutoUpdate));
 
         menu.Items.Add(Item("One activity at a time", ToggleOneAtATime, isChecked: Arbiter.OneAtATime));
+        menu.Items.Add(HiddenGamesMenu());
         if (!AppPaths.IsDevBuild)
             menu.Items.Add(Item("Start with Windows", ToggleAutostart, isChecked: Autostart.IsEnabled));
         menu.Items.Add(Item("Open logs folder", () => OpenFolder(AppPaths.Logs)));
@@ -536,11 +556,52 @@ public partial class App : Application
         return item;
     }
 
+    private MenuItem HiddenGamesMenu()
+    {
+        var menu = new MenuItem { Header = "Hide while watching" };
+        var games = _games.Values.Select(game => game.Label)
+            .Concat(Host.Plugins.Where(plugin => plugin.Manifest?.Processes.Count > 0).Select(plugin => plugin.Plugin.DisplayName))
+            .Concat(_hiddenGames)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var game in games)
+        {
+            var item = Item(game.Replace("_", "__"), () => ToggleHiddenGame(game), isChecked: _hiddenGames.Contains(game));
+            item.IsCheckable = true;
+            item.StaysOpenOnClick = true;
+            menu.Items.Add(item);
+        }
+
+        if (menu.Items.Count == 0)
+            menu.Items.Add(new MenuItem { Header = "Open a game to choose it here", IsEnabled = false });
+
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = new TextBlock { Text = HiddenGamesNote, Style = (Style)FindResource("Menu.Note") }, Style = (Style)FindResource("Menu.Status") });
+
+        return menu;
+    }
+
     private void ToggleOneAtATime()
     {
         Arbiter.SetOneAtATime(!Arbiter.OneAtATime);
         _settings.Set(OneAtATimeSetting, Arbiter.OneAtATime);
         _log.Info($"One activity at a time: {(Arbiter.OneAtATime ? "on" : "off")}.");
+        QueueRefresh();
+    }
+
+    private void ToggleHiddenGame(string game)
+    {
+        var games = new HashSet<string>(_hiddenGames, StringComparer.OrdinalIgnoreCase);
+
+        if (!games.Remove(game))
+            games.Add(game);
+
+        _hiddenGames = games;
+        _settings.Set(HiddenGamesSetting, games.Order().ToArray());
+        _log.Info($"{game} {(games.Contains(game) ? "is hidden" : "stays")} while watching.");
+        UpdateGameRules();
+        HideGames();
         QueueRefresh();
     }
 

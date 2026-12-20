@@ -612,6 +612,20 @@
         </Setter>
     </Style>
 
+    <ControlTemplate x:Key="Menu.Card" TargetType="ContentControl">
+        <Grid Margin="12">
+            <Border Background="{StaticResource Surface}" CornerRadius="8">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="20" ShadowDepth="6" Direction="270" Opacity="0.5" Color="Black" />
+                </Border.Effect>
+            </Border>
+            <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource LineStrong}" BorderThickness="1"
+                    CornerRadius="8" Padding="4" MinWidth="248">
+                <ContentPresenter />
+            </Border>
+        </Grid>
+    </ControlTemplate>
+
     <Style TargetType="ContextMenu">
         <Setter Property="OverridesDefaultStyle" Value="True" />
         <Setter Property="HasDropShadow" Value="False" />
@@ -621,17 +635,9 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ContextMenu">
-                    <Grid Margin="12">
-                        <Border Background="{StaticResource Surface}" CornerRadius="8">
-                            <Border.Effect>
-                                <DropShadowEffect BlurRadius="20" ShadowDepth="6" Direction="270" Opacity="0.5" Color="Black" />
-                            </Border.Effect>
-                        </Border>
-                        <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource LineStrong}" BorderThickness="1"
-                                CornerRadius="8" Padding="4" MinWidth="248">
-                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
-                        </Border>
-                    </Grid>
+                    <ContentControl Template="{StaticResource Menu.Card}" Focusable="False">
+                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                    </ContentControl>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -649,9 +655,25 @@
                             <ContentControl x:Name="Tick" Style="{StaticResource Glyph}" Content="{StaticResource G.Check}"
                                             Foreground="{StaticResource Action}" Width="14" Height="14"
                                             HorizontalAlignment="Right" Visibility="Collapsed" />
+                            <ContentControl x:Name="Arrow" Style="{StaticResource Glyph}" Content="{StaticResource G.ChevronRight}"
+                                            Foreground="{StaticResource Muted}" Width="14" Height="14"
+                                            HorizontalAlignment="Right" Visibility="Collapsed" />
+                            <Popup x:Name="PART_Popup" Placement="Right" PlacementTarget="{Binding ElementName=Bd}" HorizontalOffset="-6"
+                                   VerticalOffset="-17" AllowsTransparency="True" Focusable="False"
+                                   IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ContentControl Template="{StaticResource Menu.Card}" Focusable="False">
+                                    <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                </ContentControl>
+                            </Popup>
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="HasItems" Value="True">
+                            <Setter TargetName="Arrow" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{StaticResource Muted}" />
+                        </Trigger>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{StaticResource Raise}" />
                         </Trigger>
@@ -675,6 +697,13 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+
+    <Style x:Key="Menu.Note" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{StaticResource Muted}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="MaxWidth" Value="240" />
+        <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
 
     <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator">

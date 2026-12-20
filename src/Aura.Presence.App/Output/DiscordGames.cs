@@ -20,11 +20,11 @@ public sealed class DiscordGames(string discordStorage)
 
     public DetectableGames? Detectable { get; set; }
 
-    public string? Find(string processPath)
+    public string? Find(string processPath, string? pluginName = null)
     {
         var path = processPath.Replace('\\', '/').ToLowerInvariant();
 
-        if ((Detectable?.Find(processPath) ?? _added.GetValueOrDefault(path)) is not { } game)
+        if ((Detectable?.Find(processPath) ?? _added.GetValueOrDefault(path) ?? (Detectable is null ? null : pluginName)) is not { } game)
             return null;
 
         var off = ReadSettings();

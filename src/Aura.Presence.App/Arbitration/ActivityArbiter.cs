@@ -11,6 +11,7 @@ public sealed class ActivityArbiter(Func<ActivityKind, int>? slotOf = null)
     private readonly Dictionary<string, long> _foreground = new(StringComparer.Ordinal);
     private readonly Dictionary<int, long> _otherGames = [];
     private HashSet<string> _steppingAside = [];
+    private HashSet<string> _hiddenWhileWatching = [];
     private readonly Func<ActivityKind, int> _slotOf = slotOf ?? (_ => 0);
 
     private string[] _order = [];
@@ -45,6 +46,15 @@ public sealed class ActivityArbiter(Func<ActivityKind, int>? slotOf = null)
         {
             lock (_gate)
                 return _oneAtATime;
+        }
+    }
+
+    public bool Watching
+    {
+        get
+        {
+            lock (_gate)
+                return _shown.Any(IsWatching);
         }
     }
 
@@ -101,6 +111,11 @@ public sealed class ActivityArbiter(Func<ActivityKind, int>? slotOf = null)
         UpdateAndNotify(() => _steppingAside = [.. sourceIds]);
     }
 
+    public void SetHiddenWhileWatching(IEnumerable<string> sourceIds)
+    {
+        UpdateAndNotify(() => _hiddenWhileWatching = [.. sourceIds]);
+    }
+
     private void UpdateAndNotify(Action mutate)
     {
         ActivityClaim[] next;
@@ -121,9 +136,11 @@ public sealed class ActivityArbiter(Func<ActivityKind, int>? slotOf = null)
     private List<ActivityClaim> Rank()
     {
         var otherGameAt = _otherGames.Values.DefaultIfEmpty().Max();
-        var claims = _claims.Values.Where(claim => !_steppingAside.Contains(claim.SourceId) ||
-                                                   claim.SourceId == _pinnedSourceId ||
-                                                   _foreground.GetValueOrDefault(claim.SourceId) >= otherGameAt).ToList();
+        var watching = _claims.Values.Any(IsWatching);
+        var claims = _claims.Values.Where(claim => claim.SourceId == _pinnedSourceId ||
+                                                   !(watching && _hiddenWhileWatching.Contains(claim.SourceId)) &&
+                                                   (!_steppingAside.Contains(claim.SourceId) ||
+                                                    _foreground.GetValueOrDefault(claim.SourceId) >= otherGameAt)).ToList();
         var gamesAt = claims.Where(IsGame).Select(claim => Position(claim.SourceId)).DefaultIfEmpty().Min();
 
         return [.. claims
@@ -134,6 +151,8 @@ public sealed class ActivityArbiter(Func<ActivityKind, int>? slotOf = null)
             .ThenByDescending(claim => claim.Priority)
             .ThenByDescending(claim => claim.UpdatedAt)];
     }
+
+    private static bool IsWatching(ActivityClaim claim) => claim.Activity.Kind == ActivityKind.Watching;
 
     private bool IsGame(ActivityClaim claim) => _slotOf(claim.Activity.Kind) == 0;
 
