@@ -490,6 +490,10 @@ static async Task ShowPageListsEpisodes()
     string Meta(string id, IEnumerable<string> videos) => $"{{\"meta\":{{\"videos\":[{string.Join(',', videos)}]}}}}";
     var web = new FakeWeb
     {
+        ["graphql"] = $$$"""
+            {"data":{"Page":{"media":[{"id":12,"idMal":null,"status":"RELEASING","episodes":25,"nextAiringEpisode":{"episode":12,"airingAt":{{{time.GetUtcNow().AddHours(-1).ToUnixTimeSeconds()}}}}},
+              {"id":13,"idMal":null,"status":"FINISHED","episodes":12,"nextAiringEpisode":null}] } } }
+            """,
         ["tt9.json"] = Meta("tt9", Enumerable.Range(1, 10).Select(number => Video(1, number, number <= 7 ? -20 + number : number))),
         ["tt8.json"] = Meta("tt8", [Video(1, 1, -90), Video(1, 2, -80), Video(2, 1, -9), Video(2, 2, -2)])
     };
@@ -505,7 +509,7 @@ static async Task ShowPageListsEpisodes()
             Entry("3", "Lupin", 4) with { Ids = Imdb("tt8"), Status = WatchStatus.Completed }
         ]
     };
-    var anime = new FakeSite("Anime Site", animeOnly: true) { Entries = [AnimeEntry("10", "Sword", 9), AnimeEntry("11", "Sword II", 0)] };
+    var anime = new FakeSite("Anime Site", animeOnly: true) { Entries = [AnimeEntry("10", "Sword", 9), AnimeEntry("11", "Sword II", 0), AnimeEntry("12", "Bow", 3, 25) with { Ids = new Dictionary<string, string> { ["anilist"] = "12" } }, AnimeEntry("13", "Axe", 3) with { Ids = new Dictionary<string, string> { ["anilist"] = "13" } }] };
     service.For("tv").Register(tv);
     service.For("anime").Register(anime);
     await service.RefreshAsync();
@@ -527,6 +531,8 @@ static async Task ShowPageListsEpisodes()
     Check(sword.Sites.Select(site => site.Name).SequenceEqual(["Anime Site", "Tv Site"]), "an anime lists every site");
     Check(sword.Episodes.Count == 9 && sword.Sites[0] is { Text: "Watching, 9 episodes", Trouble: null }, "without air dates an anime lists what was watched");
     Check(sword.Sites[1] is { Text: "Not on your list", Entry: null }, "a site without the show says so");
+
+    Check(!Page("Bow").Head.Look.Facts.Contains("All episodes out") && Page("Axe").Head.Look.Facts.Contains("All episodes out"), "an anime between two episodes isn't finished");
 
     service.For("anime").Report(new SyncReport(new NowPlaying { Title = "Lost Show", Kind = MediaKind.Episode, Season = 1, Episode = 3, Genres = ["Anime"] }, SyncOutcome.NoMatch));
     var lost = Page("Lost Show");

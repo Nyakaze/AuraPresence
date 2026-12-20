@@ -43,8 +43,8 @@ public sealed class SampleSite : IWatchSite
         Series("2", "Shadowhunters: The Mortal Instruments", "tt4145054", new EpisodeRef(2, 15), 28),
         Series("3", "Lupin", "tt2531336", new EpisodeRef(1, 1), 1),
         Anime("4", "One Piece", "21", 1100, null, "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx21-ELSYx3yMPcKM.jpg"),
-        Anime("5", "Reincarnated as a Sword", "139498", 9, 12, "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx139498-BWBSsD6fzG2l.jpg"),
-        Anime("6", "Frieren: Beyond Journey's End", "154587", 28, 28, null) with { Status = WatchStatus.Completed },
+        Anime("5", "Reincarnated as a Sword", "139587", 9, 12, "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx139587-rbZVcigCRtHY.jpg"),
+        Anime("6", "Frieren: Beyond Journey's End", "154587", 28, 28, "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx154587-qQTzQnEJJ3oB.jpg") with { Status = WatchStatus.Completed },
         Anime("7", "A Wild Last Boss Appeared!", "186497", 0, 12, null) with { Status = WatchStatus.Planning },
         new() { Id = "8", Title = "Heat", Url = new Uri("https://example.com/8"), Kind = MediaKind.Movie, Status = WatchStatus.Planning,
             Ids = new Dictionary<string, string> { [MediaIdKeys.Imdb] = "tt0113277" } }

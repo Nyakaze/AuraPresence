@@ -288,7 +288,7 @@ public sealed class ShowPage : ListPage
         var season = WatchRows.SeasonOf(Show, progress.Season);
         var state = air is null ? null
             : air is { Next: { } coming, NextAt: { } at } ? $"Still airing, episode {coming.Number} {WhenText.Of(at, now)}"
-            : air.Aired > 0 ? "All episodes out" : null;
+            : air.Aired > 0 && air.Aired >= air.Total ? "All episodes out" : null;
         var count = progress.At == 0 ? "Not started" : $"Episode {progress.At}{(progress.Total is { } total ? $" of {total}" : "")} watched";
         var behind = WatchRows.Behind(Show, progress, air);
 
