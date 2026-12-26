@@ -43,7 +43,7 @@
                                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="16,0,0,0" />
                 </DockPanel>
                 <DockPanel Margin="0,16,0,0" Visibility="{Binding ShowsHistory, Converter={StaticResource Shown}, ConverterParameter=invert}">
-                    <CheckBox DockPanel.Dock="Right" Style="{StaticResource Check}" Content="Current season" IsChecked="{Binding ShowsSeason}" VerticalAlignment="Center"
+                    <CheckBox DockPanel.Dock="Right" Style="{StaticResource Check}" Content="Current Anime Season" IsChecked="{Binding ShowsSeason}" VerticalAlignment="Center"
                               Margin="12,0,0,0" ToolTip="Shows the anime of this season that you watch at the top"
                               Visibility="{Binding CanShowSeason, Converter={StaticResource Shown}}" />
                     <ItemsControl ItemsSource="{Binding Statuses}" Focusable="False">

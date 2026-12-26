@@ -221,21 +221,21 @@ public static class WatchRows
             return Group("Search results", "", context.Shows.Where(show => Matches(show, query)).OrderBy(show => show.Title, StringComparer.CurrentCultureIgnoreCase), context) is { Count: > 0 } found
                 ? found : [new EmptyNote("Nothing matches your search", "The search looks through every status.")];
 
-        var shows = context.Shows.Where(show => show.Status == filter).ToList();
+        var past = context.Past.ToLookup(seen => seen.Show, ReferenceEqualityComparer.Instance);
+        var shows = context.Shows.Where(show => show.Status == filter).OrderByDescending(show => LastTouched(show, past[show])).ToList();
         List<WatchItem> items;
 
         if (filter == WatchStatus.Watching)
         {
             var current = AnimeSeason.Of(context.Now);
             var rest = shows.Select(show => (Show: show, Air: context.AirOf(show)))
-                .Select(show => (show.Show, show.Air?.NextAt, Place: PlaceOf(show.Show, show.Air))).ToList();
-            IEnumerable<Show> In(Place place) => rest.Where(show => show.Place == place).OrderBy(show => show.NextAt ?? DateTimeOffset.MaxValue)
-                .ThenByDescending(show => Touched(show.Show)).Select(show => show.Show);
+                .Select(show => (show.Show, Place: PlaceOf(show.Show, show.Air))).ToList();
+            IEnumerable<Show> In(Place place) => rest.Where(show => show.Place == place).Select(show => show.Show);
             items =
             [
-                .. Group("Current season", $"{current} · Next episode first", In(Place.Season), context),
-                .. Group("Still airing", "Next episode first", In(Place.Airing), context),
-                .. Group("All episodes out", "Last watched first", In(Place.Out).OrderByDescending(Touched), context),
+                .. Group("Current Anime Season", $"{current} · Last watched first", In(Place.Season), context),
+                .. Group("Still airing", "Last watched first", In(Place.Airing), context),
+                .. Group("All episodes out", "Last watched first", In(Place.Out), context),
                 .. Group("Coming later", "Nothing to watch until then", In(Place.Later), context)
             ];
 
@@ -250,7 +250,7 @@ public static class WatchRows
         }
         else
         {
-            items = [.. Group(filter.ToString(), "", shows.OrderByDescending(Touched), context)];
+            items = [.. Group(filter.ToString(), "", shows, context)];
         }
 
         return items.Count > 0 ? items : [new EmptyNote($"Nothing in {filter}", filter == WatchStatus.Watching
@@ -384,8 +384,15 @@ public static class WatchRows
         show.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
         show.Sites.Values.Any(entry => entry.OtherTitles.Prepend(entry.Title).Any(title => title.Contains(query, StringComparison.CurrentCultureIgnoreCase)));
 
-    private static DateTimeOffset Touched(Show show) =>
-        show.History.FirstOrDefault()?.At ?? show.Sites.Values.Max(entry => entry.ChangedAt) ?? DateTimeOffset.MinValue;
+    private static DateTimeOffset LastTouched(Show show, IEnumerable<SeenBefore> past)
+    {
+        var seen = show.History.Select(episode => (Season: show.IsAnime ? null : episode.Season, Number: episode.Episode, episode.At))
+            .Concat(past.Select(watch => (watch.Season, Number: watch.To, watch.At))).ToList();
+        var newestHasDate = seen.Any(watch => watch.Number is null || show.LastWatched is not { } last ||
+            (watch.Season ?? 1, watch.Number.Value).CompareTo((last.Season ?? 1, last.Number)) >= 0);
+
+        return seen.Select(watch => (DateTimeOffset?)watch.At).Append(newestHasDate ? null : show.Sites.Values.Max(entry => entry.ChangedAt)).Max() ?? DateTimeOffset.MinValue;
+    }
 
     private static List<WatchItem> Group(string title, string hint, IEnumerable<Show> shows, WatchContext context)
     {
